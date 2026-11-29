@@ -1,15 +1,17 @@
 import * as A from './anilist.js';
 import * as D from './db.js';
-
+ 
 /* ---------- helpers ---------- */
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const safeImg = (u) => (/^(https?:\/\/|data:image\/(jpeg|png|webp|gif);base64,)/i.test(u || '') ? u : '');
 const STATUS = { reading: 'Reading', completed: 'Completed', planning: 'Plan to read', on_hold: 'On hold', dropped: 'Dropped' };
-
+ 
 const S = { user: null, profile: null, list: new Map(), token: 0 };
-
+// AniList has no chapter total for ongoing series, so chapters read is capped at this instead.
+const UNKNOWN_MAX = 2000;
+ 
 function toast(msg) {
   const el = document.createElement('div');
   el.className = 'toast';
@@ -17,7 +19,7 @@ function toast(msg) {
   $('#toasts').append(el);
   setTimeout(() => el.remove(), 3200);
 }
-
+ 
 /* ---------- modal ---------- */
 function openModal(html, onMount) {
   const m = $('#modal');
@@ -35,7 +37,7 @@ function closeModal() {
 }
 $('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') closeModal(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
-
+ 
 /* ---------- avatar / images ---------- */
 function avatarEl(p, cls = 'm', extra = '') {
   const src = safeImg(p?.avatar);
@@ -44,7 +46,7 @@ function avatarEl(p, cls = 'm', extra = '') {
     ? `<img class="avatar ${cls} ${extra}" src="${esc(src)}" alt="">`
     : `<div class="avatar ${cls} ${extra}">${letter}</div>`;
 }
-
+ 
 /** Center-crop an image file to w x h and return a compressed JPEG data URL. */
 async function cropToDataUrl(file, w, h, quality = 0.82) {
   const bmp = await createImageBitmap(file);
@@ -55,11 +57,11 @@ async function cropToDataUrl(file, w, h, quality = 0.82) {
   canvas.getContext('2d').drawImage(bmp, (bmp.width - cw) / 2, (bmp.height - ch) / 2, cw, ch, 0, 0, w, h);
   return canvas.toDataURL('image/jpeg', quality);
 }
-
+ 
 /* ---------- formatting ---------- */
 const fmtScore = (n) => (n ? (n / 10).toFixed(1) : '–');
 const joinedOn = (ts) => (ts?.toDate ? ts.toDate().toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : '');
-
+ 
 function card(m) {
   const mine = S.list.get(m.id);
   return `<a class="card" href="#/media/${m.id}">
@@ -73,7 +75,7 @@ function card(m) {
   </a>`;
 }
 const skeletons = (n = 8) => Array.from({ length: n }, () => '<div class="skel"></div>').join('');
-
+ 
 /* ---------- nav ---------- */
 function renderNav() {
   const box = $('#nav-user');
@@ -83,7 +85,7 @@ function renderNav() {
   box.innerHTML = `<a class="me" href="#/u/${esc(S.profile.username)}">${avatarEl(S.profile, 's')}<span>${esc(S.profile.displayName)}</span></a>
     <button class="btn ghost sm" data-act="logout">Log out</button>`;
 }
-
+ 
 /* ---------- router ---------- */
 async function route() {
   const tok = ++S.token;
@@ -105,13 +107,13 @@ async function route() {
   }
 }
 window.addEventListener('hashchange', route);
-
+ 
 $('#nav-search').addEventListener('submit', (e) => {
   e.preventDefault();
   const q = new FormData(e.target).get('q').toString().trim();
   location.hash = q ? `#/browse?q=${encodeURIComponent(q)}` : '#/browse';
 });
-
+ 
 /* ---------- Home ---------- */
 async function viewHome(tok) {
   const rail = (id, t, link) => `<section class="section"><div class="section-head"><h2>${t}</h2><a href="${link}">See all →</a></div><div class="rail" id="${id}">${skeletons(8)}</div></section>`;
@@ -128,16 +130,16 @@ async function viewHome(tok) {
     ${rail('r-manhwa', 'Trending manhwa', '#/browse?type=manhwa')}
     ${rail('r-manhua', 'Popular manhua', '#/browse?type=manhua&sort=POPULARITY_DESC')}
     <section class="section" id="people-sec" hidden><div class="section-head"><h2>New members</h2></div><div class="people" id="people"></div></section>`;
-
+ 
   const fill = (id, p) => p.then((r) => {
     if (tok !== S.token) return;
     $('#' + id).innerHTML = r.media.map(card).join('');
   }).catch((e) => { if (tok === S.token) $('#' + id).innerHTML = `<p class="hint">${esc(e.message)}</p>`; });
-
+ 
   fill('r-manga', A.browse({ type: 'manga', sort: 'TRENDING_DESC', perPage: 14 }));
   fill('r-manhwa', A.browse({ type: 'manhwa', sort: 'TRENDING_DESC', perPage: 14 }));
   fill('r-manhua', A.browse({ type: 'manhua', sort: 'POPULARITY_DESC', perPage: 14 }));
-
+ 
   D.recentUsers(8).then((users) => {
     if (tok !== S.token || !users.length) return;
     $('#people-sec').hidden = false;
@@ -145,7 +147,7 @@ async function viewHome(tok) {
       <a class="person glass" href="#/u/${esc(u.username)}">${avatarEl(u, 'm')}<div><b>${esc(u.displayName)}</b><small>@${esc(u.username)}</small></div></a>`).join('');
   }).catch(() => {});
 }
-
+ 
 /* ---------- Browse ---------- */
 async function viewBrowse(tok, params) {
   const q = params.get('q') || '', type = params.get('type') || 'all', genre = params.get('genre') || '';
@@ -161,7 +163,7 @@ async function viewBrowse(tok, params) {
     </form>
     <div class="grid" id="grid">${skeletons(12)}</div>
     <div class="more" id="more" hidden><button class="btn" id="more-btn">Load more</button></div>`;
-
+ 
   const go = (over = {}) => {
     const f = new FormData($('#filters'));
     const next = { q: f.get('q').trim(), genre: f.get('genre'), sort: f.get('sort'), type, ...over };
@@ -172,7 +174,7 @@ async function viewBrowse(tok, params) {
   $('#filters').addEventListener('submit', (e) => { e.preventDefault(); go(); });
   $('#filters').addEventListener('change', () => go());
   $('#filters').addEventListener('click', (e) => { const c = e.target.closest('[data-type]'); if (c) go({ type: c.dataset.type }); });
-
+ 
   let page = 1;
   const load = async () => {
     const r = await A.browse({ search: q, type, genre, sort, page, perPage: 24 });
@@ -190,14 +192,14 @@ async function viewBrowse(tok, params) {
   });
   await load();
 }
-
+ 
 /* ---------- Media page ---------- */
 let currentMedia = null;
-
+ 
 function entryFromMedia(m) {
   return { mediaId: m.id, title: A.title(m), cover: m.coverImage?.large || '', type: A.typeLabel(m), chapters: m.chapters || 0 };
 }
-
+ 
 async function viewMedia(tok, id) {
   app.innerHTML = '<div class="media-hero glass" style="height:420px"></div>';
   const m = await A.getMedia(id);
@@ -210,7 +212,7 @@ async function viewMedia(tok, id) {
   const staff = (m.staff?.edges || []).map((e) => `${esc(e.node.name.full)} <span class="hint">(${esc(e.role)})</span>`).join(' · ');
   const chars = m.characters?.nodes || [];
   const recs = (m.recommendations?.nodes || []).map((n) => n.mediaRecommendation).filter(Boolean);
-
+ 
   app.innerHTML = `
     <section class="media-hero glass" style="--c:${color}">
       <div class="media-banner" ${safeImg(m.bannerImage) ? `style="background-image:url('${esc(m.bannerImage)}')"` : ''}></div>
@@ -245,7 +247,7 @@ async function viewMedia(tok, id) {
     </div>`;
 }
 const card2 = (m) => card({ ...m, startDate: null });
-
+ 
 /* ---------- Entry editor ---------- */
 function openEntryModal(base, existing) {
   if (!D.configured) return toast('Accounts are not configured yet. See the README.');
@@ -253,7 +255,7 @@ function openEntryModal(base, existing) {
   if (!S.profile) return openProfileSetup();
   const e = { status: 'reading', score: 0, progress: 0, favorite: false, review: '', ...existing };
   // Chapters read can never exceed the series' total (when AniList knows it; ongoing series have no total).
-  const maxCh = base.chapters > 0 ? base.chapters : 99999;
+  const maxCh = base.chapters > 0 ? base.chapters : UNKNOWN_MAX;
   e.progress = Math.min(Math.max(0, Math.floor(+e.progress || 0)), maxCh);
   openModal(`
     <h2>${esc(base.title)}</h2>
@@ -261,7 +263,7 @@ function openEntryModal(base, existing) {
     <form id="entry-form">
       <div class="row">
         <div class="field"><label>Status</label><select name="status">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${k === e.status ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
-        <div class="field"><label>Chapters read</label><input type="number" name="progress" min="0" max="${maxCh}" step="1" value="${e.progress}">${base.chapters > 0 ? `<span class="hint">Max ${base.chapters}</span>` : ''}</div>
+        <div class="field"><label>Chapters read</label><input type="number" name="progress" min="0" max="${maxCh}" step="1" value="${e.progress}"><span class="hint">${base.chapters > 0 ? `Max ${base.chapters}` : `Ongoing, total unknown (max ${UNKNOWN_MAX})`}</span></div>
       </div>
       <div class="field"><label>Your rating</label>
         <div class="range-row"><input type="range" name="score" min="0" max="10" step="1" value="${e.score}"><output>${e.score ? e.score + ' / 10' : 'Unrated'}</output></div>
@@ -311,7 +313,7 @@ function openEntryModal(base, existing) {
     });
   });
 }
-
+ 
 /* ---------- Profile ---------- */
 async function viewProfile(tok, username, tab = 'overview') {
   if (!D.configured) throw new Error('Accounts are not configured yet. See the README to connect Firebase.');
@@ -323,21 +325,21 @@ async function viewProfile(tok, username, tab = 'overview') {
   if (tok !== S.token) return;
   const isMe = S.user?.uid === p.uid;
   if (isMe) entries.forEach((e) => S.list.set(e.mediaId, e));
-
+ 
   const rated = entries.filter((e) => e.score > 0);
   const mean = rated.length ? (rated.reduce((s, e) => s + e.score, 0) / rated.length).toFixed(2) : '–';
-  const clampCh = (e) => (e.chapters > 0 ? Math.min(e.progress || 0, e.chapters) : e.progress || 0);
+  const clampCh = (e) => Math.min(e.progress || 0, e.chapters > 0 ? e.chapters : UNKNOWN_MAX);
   const chapters = entries.reduce((s, e) => s + clampCh(e), 0);
   const count = (s) => entries.filter((e) => e.status === s).length;
   const favs = entries.filter((e) => e.favorite);
   const reviews = entries.filter((e) => e.review);
   const bannerImg = safeImg(p.banner);
-
+ 
   document.title = `${p.displayName} (@${p.username}) · Inkwell`;
-
+ 
   const tabs = [['overview', 'Overview'], ['list', `List (${entries.length})`], ['favorites', `Favourites (${favs.length})`], ['reviews', `Reviews (${reviews.length})`]];
   if (!tabs.some(([k]) => k === tab)) tab = 'overview';
-
+ 
   app.innerHTML = `
     <section class="profile glass">
       <div class="p-banner" ${bannerImg ? `style="background-image:url('${esc(bannerImg)}')"` : ''}></div>
@@ -364,7 +366,7 @@ async function viewProfile(tok, username, tab = 'overview') {
     </section>
     <div class="tabs glass">${tabs.map(([k, v]) => `<button class="tab ${k === tab ? 'on' : ''}" data-tab="${k}">${v}</button>`).join('')}</div>
     <div id="tab-body"></div>`;
-
+ 
   const entryRow = (e, showReview = false) => `
     <div class="entry glass">
       <a class="cover" href="#/media/${e.mediaId}"><img loading="lazy" src="${esc(safeImg(e.cover))}" alt=""></a>
@@ -381,10 +383,10 @@ async function viewProfile(tok, username, tab = 'overview') {
       </div>
       ${isMe ? `<div class="acts"><button class="btn sm" data-act="edit-entry" data-id="${e.mediaId}">Edit</button></div>` : ''}
     </div>`;
-
+ 
   const body = $('#tab-body');
   const empty = (t) => `<div class="empty glass panel">${t}</div>`;
-
+ 
   if (tab === 'overview') {
     const dist = Array.from({ length: 10 }, (_, i) => rated.filter((e) => e.score === 10 - i).length);
     const max = Math.max(1, ...dist);
@@ -415,7 +417,7 @@ async function viewProfile(tok, username, tab = 'overview') {
   S.viewing = p;
   S.viewingEntries = entries;
 }
-
+ 
 /* ---------- Auth ---------- */
 function openAuth(mode = 'signin') {
   if (!D.configured) return toast('Accounts are not configured yet. See the README.');
@@ -466,10 +468,10 @@ function friendlyAuthError(e) {
   if (c.includes('too-many-requests')) return 'Too many attempts. Try again later.';
   return e.message;
 }
-
+ 
 /* ---------- Profile editor / first-time setup ---------- */
 function openProfileSetup() { openProfileEditor(true); }
-
+ 
 function openProfileEditor(setup = false) {
   const p = setup ? { displayName: S.user?.displayName || '', username: '', pronouns: '', bio: '', avatar: S.user?.photoURL || '', banner: '' } : S.profile;
   const draft = { avatar: p.avatar || '', banner: p.banner || '' };
@@ -525,7 +527,7 @@ function openProfileEditor(setup = false) {
     });
   });
 }
-
+ 
 /* ---------- Click delegation ---------- */
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]');
@@ -549,7 +551,7 @@ document.addEventListener('click', async (e) => {
     try { await navigator.clipboard.writeText(location.href); toast('Link copied'); } catch { toast(location.href); }
   }
 });
-
+ 
 /* ---------- boot ---------- */
 if (!D.configured) {
   if (D.sdkFailed) $('#banner-setup').textContent = 'Could not download the Firebase library (an ad/privacy blocker or network filter may be blocking gstatic.com, esm.sh and jsdelivr). Browsing works; accounts are off.';
@@ -559,7 +561,7 @@ document.addEventListener('click', (e) => {
   const t = e.target.closest('[data-tab]');
   if (t && S.viewing) location.hash = `#/u/${S.viewing.username}?tab=${t.dataset.tab}`;
 });
-
+ 
 D.onUser(async (u) => {
   if (S.signingUp) return; // the sign-up form finishes setting state itself
   S.user = u; S.profile = null; S.list = new Map();
