@@ -252,13 +252,16 @@ function openEntryModal(base, existing) {
   if (!S.user) return openAuth();
   if (!S.profile) return openProfileSetup();
   const e = { status: 'reading', score: 0, progress: 0, favorite: false, review: '', ...existing };
+  // Chapters read can never exceed the series' total (when AniList knows it; ongoing series have no total).
+  const maxCh = base.chapters > 0 ? base.chapters : 99999;
+  e.progress = Math.min(Math.max(0, Math.floor(+e.progress || 0)), maxCh);
   openModal(`
     <h2>${esc(base.title)}</h2>
     <p class="sub">${esc(base.type || '')}${base.chapters ? ' · ' + base.chapters + ' chapters' : ''}</p>
     <form id="entry-form">
       <div class="row">
         <div class="field"><label>Status</label><select name="status">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${k === e.status ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
-        <div class="field"><label>Chapters read</label><input type="number" name="progress" min="0" max="99999" value="${e.progress}"></div>
+        <div class="field"><label>Chapters read</label><input type="number" name="progress" min="0" max="${maxCh}" step="1" value="${e.progress}">${base.chapters > 0 ? `<span class="hint">Max ${base.chapters}</span>` : ''}</div>
       </div>
       <div class="field"><label>Your rating</label>
         <div class="range-row"><input type="range" name="score" min="0" max="10" step="1" value="${e.score}"><output>${e.score ? e.score + ' / 10' : 'Unrated'}</output></div>
@@ -275,6 +278,14 @@ function openEntryModal(base, existing) {
     const form = $('#entry-form', m);
     const out = $('output', m);
     form.score.addEventListener('input', () => { out.textContent = +form.score.value ? form.score.value + ' / 10' : 'Unrated'; });
+    const clampProgress = () => {
+      let v = Math.floor(+form.progress.value);
+      if (Number.isNaN(v)) return;
+      if (v > maxCh) form.progress.value = maxCh;
+      else if (v < 0) form.progress.value = 0;
+    };
+    form.progress.addEventListener('input', clampProgress);
+    form.progress.addEventListener('change', clampProgress);
     form.status.addEventListener('change', () => {
       if (form.status.value === 'completed' && base.chapters && !+form.progress.value) form.progress.value = base.chapters;
     });
@@ -284,7 +295,7 @@ function openEntryModal(base, existing) {
       btn.disabled = true;
       const entry = {
         mediaId: base.mediaId, title: base.title, cover: base.cover || '', type: base.type || '', chapters: base.chapters || 0,
-        status: form.status.value, score: +form.score.value, progress: Math.max(0, Math.floor(+form.progress.value || 0)),
+        status: form.status.value, score: +form.score.value, progress: Math.min(maxCh, Math.max(0, Math.floor(+form.progress.value || 0))),
         favorite: form.favorite.checked, review: form.review.value.trim(),
       };
       try {
@@ -315,7 +326,8 @@ async function viewProfile(tok, username, tab = 'overview') {
 
   const rated = entries.filter((e) => e.score > 0);
   const mean = rated.length ? (rated.reduce((s, e) => s + e.score, 0) / rated.length).toFixed(2) : '–';
-  const chapters = entries.reduce((s, e) => s + (e.progress || 0), 0);
+  const clampCh = (e) => (e.chapters > 0 ? Math.min(e.progress || 0, e.chapters) : e.progress || 0);
+  const chapters = entries.reduce((s, e) => s + clampCh(e), 0);
   const count = (s) => entries.filter((e) => e.status === s).length;
   const favs = entries.filter((e) => e.favorite);
   const reviews = entries.filter((e) => e.review);
@@ -362,8 +374,8 @@ async function viewProfile(tok, username, tab = 'overview') {
           <span class="s-${esc(e.status)}">${esc(STATUS[e.status] || e.status)}</span>
           ${e.score ? `<span class="star">★ ${e.score}/10</span>` : ''}
           <span>${esc(e.type)}</span>
-          ${e.chapters ? `<span class="bar-progress" title="${e.progress}/${e.chapters}"><i style="width:${Math.min(100, (e.progress / e.chapters) * 100)}%"></i></span>` : ''}
-          <span>${e.progress}${e.chapters ? '/' + e.chapters : ''} ch</span>
+          ${e.chapters ? `<span class="bar-progress" title="${clampCh(e)}/${e.chapters}"><i style="width:${Math.min(100, (clampCh(e) / e.chapters) * 100)}%"></i></span>` : ''}
+          <span>${clampCh(e)}${e.chapters ? '/' + e.chapters : ''} ch</span>
         </div>
         ${showReview && e.review ? `<div class="rev">${esc(e.review)}</div>` : ''}
       </div>
