@@ -37,7 +37,7 @@ function closeModal() {
   document.body.style.overflow = '';
 }
 $('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') closeModal(); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#modal').hidden && !document.querySelector('.cropper')) closeModal(); });
 
 /* ---------- avatar / images ---------- */
 function avatarEl(p, cls = 'm', extra = '') {
@@ -48,15 +48,119 @@ function avatarEl(p, cls = 'm', extra = '') {
     : `<div class="avatar ${cls} ${extra}">${letter}</div>`;
 }
 
-/** Center-crop an image file to w x h and return a compressed JPEG data URL. */
-async function cropToDataUrl(file, w, h, quality = 0.82) {
-  const bmp = await createImageBitmap(file);
-  const scale = Math.max(w / bmp.width, h / bmp.height);
-  const cw = w / scale, ch = h / scale;
-  const canvas = document.createElement('canvas');
-  canvas.width = w; canvas.height = h;
-  canvas.getContext('2d').drawImage(bmp, (bmp.width - cw) / 2, (bmp.height - ch) / 2, cw, ch, 0, 0, w, h);
-  return canvas.toDataURL('image/jpeg', quality);
+/**
+ * Drag-and-zoom cropper. Shows the picked image in a w:h frame (circle guide when `round`),
+ * lets the user move and zoom it, and resolves with { url, state } (a JPEG data URL and the
+ * position to restore next time), or null if cancelled. Throws if the file isn't a readable image.
+ */
+async function openCropper(file, { w, h, round = false, label = 'photo', maxChars = 450000, state = null }) {
+  let bmp;
+  try { bmp = await createImageBitmap(file); } catch { throw new Error('Could not read that image. Try a JPG, PNG or WebP.'); }
+
+  return new Promise((resolve) => {
+    const root = document.createElement('div');
+    root.className = 'cropper';
+    root.innerHTML = `
+      <div class="sheet glass crop-sheet" role="dialog" aria-modal="true" aria-label="Adjust ${label}">
+        <h2>Adjust ${label}</h2>
+        <p class="sub">Drag the image to choose what shows. Scroll, pinch or use the slider to zoom.</p>
+        <div class="crop-view ${round ? 'round' : 'rect'}" tabindex="0" aria-label="Crop area. Arrow keys move the image, plus and minus zoom."><canvas></canvas></div>
+        <div class="range-row crop-zoom"><span aria-hidden="true">−</span><input type="range" min="1" max="5" step="0.01" value="1" aria-label="Zoom"><span aria-hidden="true">+</span></div>
+        <div class="foot-actions"><button type="button" class="btn ghost" data-crop="cancel">Cancel</button><button type="button" class="btn primary" data-crop="ok">Apply</button></div>
+      </div>`;
+    document.body.append(root);
+
+    const view = $('.crop-view', root), canvas = $('canvas', root), zoomEl = $('input[type=range]', root);
+    const avail = Math.max(160, Math.min(720 - 52, window.innerWidth - 40 - 52));
+    const VW = round ? Math.min(340, avail) : avail;
+    const VH = Math.round((VW * h) / w);
+    view.style.width = VW + 'px';
+    view.style.height = VH + 'px';
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(VW * dpr);
+    canvas.height = Math.round(VH * dpr);
+    const ctx = canvas.getContext('2d');
+
+    // View state: zoom z (1 = image just covers the frame) and (cx, cy) = the image point at the frame's centre.
+    const minS = Math.max(VW / bmp.width, VH / bmp.height);
+    let z = Math.min(5, Math.max(1, state?.z || 1));
+    let cx = (state?.fx ?? 0.5) * bmp.width;
+    let cy = (state?.fy ?? 0.5) * bmp.height;
+    const s = () => minS * z;
+    const clamp = () => {
+      const hw = VW / s() / 2, hh = VH / s() / 2;
+      cx = Math.min(bmp.width - hw, Math.max(hw, cx));
+      cy = Math.min(bmp.height - hh, Math.max(hh, cy));
+    };
+    const paintTo = (c, cw, ch) => {
+      const g = c.getContext('2d');
+      const sw = VW / s(), sh = VH / s();
+      g.fillStyle = '#111';
+      g.fillRect(0, 0, cw, ch);
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(bmp, cx - sw / 2, cy - sh / 2, sw, sh, 0, 0, cw, ch);
+    };
+    let raf = 0;
+    const redraw = () => { clamp(); if (!raf) raf = requestAnimationFrame(() => { raf = 0; paintTo(canvas, canvas.width, canvas.height); }); };
+    const setZoom = (v) => { z = Math.min(5, Math.max(1, v)); zoomEl.value = z; redraw(); };
+    zoomEl.value = z;
+    clamp();
+    paintTo(canvas, canvas.width, canvas.height);
+
+    // Drag to move; two fingers to pinch-zoom.
+    const ptrs = new Map();
+    let pinch = 0;
+    const dist = () => { const [a, b] = [...ptrs.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+    view.addEventListener('pointerdown', (e) => {
+      view.setPointerCapture(e.pointerId);
+      ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      view.classList.add('grabbing');
+      if (ptrs.size === 2) pinch = dist();
+    });
+    view.addEventListener('pointermove', (e) => {
+      const p = ptrs.get(e.pointerId);
+      if (!p) return;
+      const dx = e.clientX - p.x, dy = e.clientY - p.y;
+      p.x = e.clientX; p.y = e.clientY;
+      if (ptrs.size === 2) { const d = dist(); if (pinch) setZoom((z * d) / pinch); pinch = d; }
+      else { cx -= dx / s(); cy -= dy / s(); redraw(); }
+    });
+    const release = (e) => { ptrs.delete(e.pointerId); pinch = 0; if (!ptrs.size) view.classList.remove('grabbing'); };
+    view.addEventListener('pointerup', release);
+    view.addEventListener('pointercancel', release);
+    view.addEventListener('wheel', (e) => { e.preventDefault(); setZoom(z * Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+    zoomEl.addEventListener('input', () => { z = +zoomEl.value; redraw(); });
+    view.addEventListener('keydown', (e) => {
+      const step = 24 / s();
+      const mv = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+      if (mv) { e.preventDefault(); cx += mv[0]; cy += mv[1]; redraw(); }
+      else if (e.key === '+' || e.key === '=') { e.preventDefault(); setZoom(z * 1.1); }
+      else if (e.key === '-') { e.preventDefault(); setZoom(z / 1.1); }
+    });
+
+    const render = () => {
+      clamp();
+      const out = document.createElement('canvas');
+      out.width = w; out.height = h;
+      paintTo(out, w, h);
+      let q = 0.86, url = out.toDataURL('image/jpeg', q);
+      while (url.length > maxChars && q > 0.45) { q -= 0.1; url = out.toDataURL('image/jpeg', q); } // keep the profile document small
+      return { url, state: { z, fx: cx / bmp.width, fy: cy / bmp.height } };
+    };
+    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); finish(null); } };
+    const finish = (val) => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener('keydown', onKey);
+      root.remove();
+      bmp.close?.();
+      resolve(val);
+    };
+    document.addEventListener('keydown', onKey);
+    root.addEventListener('mousedown', (e) => { if (e.target === root) finish(null); });
+    $('[data-crop=cancel]', root).addEventListener('click', () => finish(null));
+    $('[data-crop=ok]', root).addEventListener('click', () => finish(render()));
+    view.focus();
+  });
 }
 
 /* ---------- formatting ---------- */
@@ -68,7 +172,7 @@ function card(m) {
   return `<a class="card" href="#/media/${m.id}">
     <div class="cover" style="--c:${esc(m.coverImage?.color || '#3a3a6a')}">
       <img loading="lazy" src="${esc(m.coverImage?.large)}" alt="">
-      ${m.averageScore ? `<span class="tag">★ ${fmtScore(m.averageScore)}</span>` : ''}
+      ${m.averageScore ? `<span class="tag">🟅 ${fmtScore(m.averageScore)}</span>` : ''}
       ${mine ? `<span class="mine">${esc(STATUS[mine.status])}</span>` : ''}
     </div>
     <div class="ctitle">${esc(A.title(m))}</div>
@@ -83,8 +187,8 @@ function renderNav() {
   if (!D.configured) { box.innerHTML = '<button class="btn primary" data-act="open-auth">Sign in</button>'; return; }
   if (!S.user) { box.innerHTML = '<button class="btn primary" data-act="open-auth">Sign in</button>'; return; }
   if (!S.profile) { box.innerHTML = '<button class="btn primary" data-act="setup-profile">Finish setup</button><button class="btn ghost" data-act="logout">Log out</button>'; return; }
-  box.innerHTML = `<a class="me" href="#/u/${esc(S.profile.username)}">${avatarEl(S.profile, 's')}<span>${esc(S.profile.displayName)}</span></a>
-    <button class="btn ghost sm" data-act="logout">Log out</button>`;
+  box.innerHTML = `<a class="me" href="#/u/${esc(S.profile.username)}" aria-label="My profile">${avatarEl(S.profile, 's')}<span class="me-name">${esc(S.profile.displayName)}</span></a>
+    <button class="btn ghost sm nav-logout" data-act="logout">Log out</button>`;
 }
 
 /* ---------- router ---------- */
@@ -94,7 +198,7 @@ async function route() {
   const parts = path.split('/').filter(Boolean);
   const params = new URLSearchParams(qs);
   window.scrollTo({ top: 0 });
-  document.title = 'Inkwell · Track manga, manhwa & manhua';
+  document.title = 'KOMA · Track Your Comics';
   try {
     if (!parts.length) await viewHome(tok);
     else if (parts[0] === 'browse') await viewBrowse(tok, params);
@@ -230,10 +334,10 @@ async function viewMedia(tok, id) {
             ${m.chapters ? `<span class="pill">${m.chapters} ch</span>` : '<span class="pill" id="ch-pill" hidden></span>'}
             ${m.volumes ? `<span class="pill">${m.volumes} vol</span>` : ''}
           </div>
-          <div class="score-big">★ ${fmtScore(m.averageScore)} <small>AniList average</small></div>
+          <div class="score-big">🟅 ${fmtScore(m.averageScore)} <small>AniList average</small></div>
           <div class="meta" style="margin-top:14px">${(m.genres || []).map((g) => `<a class="chip" href="#/browse?genre=${encodeURIComponent(g)}">${esc(g)}</a>`).join('')}</div>
           <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-            <button class="btn primary" data-act="edit-current">${mine ? `✎ ${esc(STATUS[mine.status])}${mine.score ? ' · ★ ' + mine.score : ''}` : '+ Add to my list'}</button>
+            <button class="btn primary" data-act="edit-current">${mine ? `✎ ${esc(STATUS[mine.status])}${mine.score ? ' · 🟅 ' + mine.score : ''}` : '+ Add to my list'}</button>
             ${mine?.favorite ? '<span class="heart">♥ Favourite</span>' : ''}
           </div>
         </div>
@@ -365,9 +469,9 @@ async function viewProfile(tok, username, tab = 'overview') {
   const reviews = entries.filter((e) => e.review);
   const bannerImg = safeImg(p.banner);
 
-  document.title = `${p.displayName} (@${p.username}) · Inkwell`;
+  document.title = `${p.displayName} (@${p.username}) · KOMA`;
 
-  const tabs = [['overview', 'Overview'], ['list', `List (${entries.length})`], ['favorites', `Favourites (${favs.length})`], ['reviews', `Reviews (${reviews.length})`]];
+  const tabs = [['overview', 'Overview'], ['list', 'List', entries.length], ['favorites', 'Favourites', favs.length], ['reviews', 'Reviews', reviews.length]];
   if (!tabs.some(([k]) => k === tab)) tab = 'overview';
 
   app.innerHTML = `
@@ -394,7 +498,7 @@ async function viewProfile(tok, username, tab = 'overview') {
         </div>
       </div>
     </section>
-    <div class="tabs glass">${tabs.map(([k, v]) => `<button class="tab ${k === tab ? 'on' : ''}" data-tab="${k}">${v}</button>`).join('')}</div>
+    <div class="tabs glass">${tabs.map(([k, v, n]) => `<button class="tab ${k === tab ? 'on' : ''}" data-tab="${k}">${v}${n != null ? `<span class="tab-n">${n}</span>` : ''}</button>`).join('')}</div>
     <div id="tab-body"></div>`;
 
   const entryRow = (e, showReview = false) => `
@@ -404,7 +508,7 @@ async function viewProfile(tok, username, tab = 'overview') {
         <h4><a href="#/media/${e.mediaId}">${esc(e.title)}</a> ${e.favorite ? '<span class="heart">♥</span>' : ''}</h4>
         <div class="sub">
           <span class="s-${esc(e.status)}">${esc(STATUS[e.status] || e.status)}</span>
-          ${e.score ? `<span class="star">★ ${e.score}/10</span>` : ''}
+          ${e.score ? `<span class="star">🟅 ${e.score}/10</span>` : ''}
           <span>${esc(e.type)}</span>
           ${e.chapters ? `<span class="bar-progress" title="${clampCh(e)}/${e.chapters}"><i style="width:${Math.min(100, (clampCh(e) / e.chapters) * 100)}%"></i></span>` : ''}
           <span>${clampCh(e)}${e.chapters ? '/' + e.chapters : ''} ch</span>
@@ -422,7 +526,7 @@ async function viewProfile(tok, username, tab = 'overview') {
     const max = Math.max(1, ...dist);
     body.innerHTML = `<div class="cols">
       ${favs.length ? `<section class="section"><div class="section-head"><h2>Favourites</h2></div><div class="rail">${favs.slice(0, 12).map((e) => `
-        <a class="card" href="#/media/${e.mediaId}"><div class="cover"><img src="${esc(safeImg(e.cover))}" alt=""><span class="tag">${e.score ? '★ ' + e.score : '♥'}</span></div><div class="ctitle">${esc(e.title)}</div></a>`).join('')}</div></section>` : ''}
+        <a class="card" href="#/media/${e.mediaId}"><div class="cover"><img src="${esc(safeImg(e.cover))}" alt=""><span class="tag">${e.score ? '🟅 ' + e.score : '♥'}</span></div><div class="ctitle">${esc(e.title)}</div></a>`).join('')}</div></section>` : ''}
       ${rated.length ? `<section class="panel glass"><h3>Rating distribution</h3><div class="dist">${dist.map((n, i) => `<div><span>${10 - i}</span><span class="bar"><i style="width:${(n / max) * 100}%"></i></span><span>${n}</span></div>`).join('')}</div></section>` : ''}
       <section class="section"><div class="section-head"><h2>Recently updated</h2></div>
         ${entries.length ? `<div class="list">${entries.slice(0, 5).map((e) => entryRow(e, true)).join('')}</div>` : empty(isMe ? 'Your list is empty. <a href="#/browse"><b>Find something to read →</b></a>' : 'Nothing here yet.')}
@@ -440,7 +544,7 @@ async function viewProfile(tok, username, tab = 'overview') {
       draw(c.dataset.st);
     });
   } else if (tab === 'favorites') {
-    body.innerHTML = favs.length ? `<div class="grid">${favs.map((e) => `<a class="card" href="#/media/${e.mediaId}"><div class="cover"><img loading="lazy" src="${esc(safeImg(e.cover))}" alt=""><span class="tag">${e.score ? '★ ' + e.score : '♥'}</span></div><div class="ctitle">${esc(e.title)}</div><div class="csub">${esc(e.type)}</div></a>`).join('')}</div>` : empty('No favourites yet.');
+    body.innerHTML = favs.length ? `<div class="grid">${favs.map((e) => `<a class="card" href="#/media/${e.mediaId}"><div class="cover"><img loading="lazy" src="${esc(safeImg(e.cover))}" alt=""><span class="tag">${e.score ? '🟅 ' + e.score : '♥'}</span></div><div class="ctitle">${esc(e.title)}</div><div class="csub">${esc(e.type)}</div></a>`).join('')}</div>` : empty('No favourites yet.');
   } else {
     body.innerHTML = reviews.length ? `<div class="list">${reviews.map((e) => entryRow(e, true)).join('')}</div>` : empty('No reviews yet.');
   }
@@ -484,7 +588,7 @@ function openAuth(mode = 'signin') {
           } finally { S.signingUp = false; }
           renderNav(); route();
         } else await D.signInEmail(f.email.value, f.password.value);
-        closeModal(); toast(up ? 'Welcome to Inkwell!' : 'Signed in');
+        closeModal(); toast(up ? 'Welcome to 駒!' : 'Signed in');
       } catch (e) { err.textContent = friendlyAuthError(e); btn.disabled = false; }
     });
   });
@@ -512,11 +616,14 @@ function openProfileEditor(setup = false) {
       <div class="field"><label>Banner</label>
         <div class="img-pick"><img id="prev-banner" class="wide-prev" alt="">
           <label class="btn sm">Upload<input type="file" accept="image/*" id="f-banner" hidden></label>
+          <button type="button" class="btn sm" data-adjust="banner" hidden>Adjust</button>
           <button type="button" class="btn ghost sm" data-clear="banner">Remove</button></div></div>
       <div class="field"><label>Profile picture</label>
         <div class="img-pick"><img id="prev-avatar" style="border-radius:50%" alt="">
           <label class="btn sm">Upload<input type="file" accept="image/*" id="f-avatar" hidden></label>
-          <button type="button" class="btn ghost sm" data-clear="avatar">Remove</button></div></div>
+          <button type="button" class="btn sm" data-adjust="avatar" hidden>Adjust</button>
+          <button type="button" class="btn ghost sm" data-clear="avatar">Remove</button></div>
+        <span class="hint">After choosing an image you can drag and zoom to pick the part that shows.</span></div>
       <div class="row">
         <div class="field"><label>Display name</label><input name="displayName" maxlength="40" required value="${esc(p.displayName)}"></div>
         <div class="field"><label>Username</label><input name="username" maxlength="20" pattern="[A-Za-z0-9_]{3,20}" required value="${esc(p.username)}"></div>
@@ -524,21 +631,43 @@ function openProfileEditor(setup = false) {
       <div class="field"><label>Pronouns</label><input name="pronouns" maxlength="24" placeholder="e.g. she/her, he/him, they/them" value="${esc(p.pronouns)}"></div>
       <div class="field"><label>Bio</label><textarea name="bio" maxlength="300" placeholder="Tell people what you read…">${esc(p.bio)}</textarea></div>
       <div class="err" id="prof-err"></div>
-      <div class="foot-actions">${setup ? '' : '<button type="button" class="btn ghost" data-act="close-modal">Cancel</button>'}<button class="btn primary" type="submit">Save</button></div>
+      <div class="foot-actions">${setup ? '' : '<button type="button" class="btn danger mobile-only" data-act="logout">Log out</button><button type="button" class="btn ghost" data-act="close-modal">Cancel</button>'}<button class="btn primary" type="submit">Save</button></div>
     </form>`, (m) => {
+    // Crop settings per image. The banner is 4:1 to match how it is shown on the profile page.
+    const SPEC = {
+      avatar: { w: 320, h: 320, round: true, label: 'profile picture', maxChars: 250000 },
+      banner: { w: 1600, h: 400, round: false, label: 'banner', maxChars: 450000 },
+    };
+    const originals = {}; // the file picked this session, so "Adjust" can re-crop it
+    const states = {};    // last zoom/position per image
     const paint = () => {
       const pa = $('#prev-avatar', m), pb = $('#prev-banner', m);
       pa.src = safeImg(draft.avatar) || 'data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27/%3E';
       pb.src = safeImg(draft.banner) || 'data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27/%3E';
+      m.querySelectorAll('[data-adjust]').forEach((b) => { b.hidden = !originals[b.dataset.adjust]; });
     };
     paint();
-    const pick = (id, key, w, h) => $(id, m).addEventListener('change', async (ev) => {
-      const file = ev.target.files[0]; if (!file) return;
-      try { draft[key] = await cropToDataUrl(file, w, h); paint(); } catch { $('#prof-err', m).textContent = 'Could not read that image.'; }
-    });
-    pick('#f-avatar', 'avatar', 320, 320);
-    pick('#f-banner', 'banner', 1200, 400);
-    m.querySelectorAll('[data-clear]').forEach((b) => b.addEventListener('click', () => { draft[b.dataset.clear] = ''; paint(); }));
+    const crop = async (key, file) => {
+      $('#prof-err', m).textContent = '';
+      try {
+        const res = await openCropper(file, { ...SPEC[key], state: states[key] });
+        if (!res) return; // cancelled: keep whatever was there before
+        draft[key] = res.url;
+        originals[key] = file;
+        states[key] = res.state;
+        paint();
+      } catch (e) { $('#prof-err', m).textContent = e.message || 'Could not read that image.'; }
+    };
+    [['#f-avatar', 'avatar'], ['#f-banner', 'banner']].forEach(([id, key]) => $(id, m).addEventListener('change', (ev) => {
+      const file = ev.target.files[0];
+      ev.target.value = ''; // so choosing the same file again still fires
+      if (file) { delete states[key]; crop(key, file); }
+    }));
+    m.querySelectorAll('[data-adjust]').forEach((b) => b.addEventListener('click', () => crop(b.dataset.adjust, originals[b.dataset.adjust])));
+    m.querySelectorAll('[data-clear]').forEach((b) => b.addEventListener('click', () => {
+      const k = b.dataset.clear;
+      draft[k] = ''; delete originals[k]; delete states[k]; paint();
+    }));
     $('#prof-form', m).addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const f = ev.target, btn = f.querySelector('[type=submit]'), err = $('#prof-err', m);
@@ -566,7 +695,7 @@ document.addEventListener('click', async (e) => {
   if (act === 'auth-switch') { e.preventDefault(); openAuth(el.dataset.mode); }
   else if (act === 'open-auth') openAuth('signup');
   else if (act === 'close-modal') closeModal();
-  else if (act === 'logout') { await D.logOut(); toast('Signed out'); }
+  else if (act === 'logout') { await D.logOut(); closeModal(); toast('Signed out'); }
   else if (act === 'google') {
     try { await D.signInGoogle(); closeModal(); } catch (err) { toast(friendlyAuthError(err)); }
   }
