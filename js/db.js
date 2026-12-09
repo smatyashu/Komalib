@@ -94,6 +94,15 @@ export const saveEntry = (uid, entry) =>
 
 export const removeEntry = (uid, mediaId) => F.deleteDoc(F.doc(db, 'users', uid, 'list', String(mediaId)));
 
+export async function logReadingActivity(uid, dateKey, delta) {
+  if (!configured || !uid || !dateKey || !(delta > 0)) return;
+  await F.setDoc(
+    F.doc(db, 'users', uid),
+    { activity: { [dateKey]: F.increment(delta) } },
+    { merge: true }
+  );
+}
+
 export async function recentUsers(n = 8) {
   if (!configured) return [];
   const snap = await F.getDocs(F.query(F.collection(db, 'users'), F.orderBy('createdAt', 'desc'), F.limit(n)));

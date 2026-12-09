@@ -1,6 +1,7 @@
 import * as A from './anilist.js';
 import * as D from './db.js';
 import * as CH from './chapters.js';
+import * as R from './reader.js';
 
 /* ---------- helpers ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -167,6 +168,236 @@ async function openCropper(file, { w, h, round = false, label = 'photo', maxChar
 const fmtScore = (n) => (n ? (n / 10).toFixed(1) : '–');
 const joinedOn = (ts) => (ts?.toDate ? ts.toDate().toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : '');
 
+/* ---------- reading activity tracker ---------- */
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function localDateKey(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function parseDateKey(key) {
+  const [y, m, d] = key.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
+function addDays(d, n) {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+}
+
+function activityLevel(n) {
+  if (!n || n <= 0) return 0;
+  if (n <= 2) return 1;
+  if (n <= 5) return 2;
+  if (n <= 10) return 3;
+  return 4;
+}
+
+function formatDayLabel(d, count) {
+  const dateStr = d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+  if (!count) return `No chapters read on ${dateStr}`;
+  return `${count} ${count === 1 ? 'chapter' : 'chapters'} read on ${dateStr}`;
+}
+
+function computeStreaks(activity = {}) {
+  const valid = Object.entries(activity)
+    .filter(([k, v]) => /^\d{4}-\d{2}-\d{2}$/.test(k) && v > 0)
+    .map(([k]) => k)
+    .sort();
+  if (!valid.length) return { current: 0, longest: 0 };
+
+  let longest = 1, run = 1;
+  for (let i = 1; i < valid.length; i++) {
+    const prevNext = localDateKey(addDays(parseDateKey(valid[i - 1]), 1));
+    if (prevNext === valid[i]) {
+      run++;
+      if (run > longest) longest = run;
+    } else {
+      run = 1;
+    }
+  }
+
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const yesterday = addDays(today, -1);
+  let cursor = (activity[localDateKey(today)] || 0) > 0
+    ? today
+    : ((activity[localDateKey(yesterday)] || 0) > 0 ? yesterday : null);
+  let current = 0;
+  while (cursor && (activity[localDateKey(cursor)] || 0) > 0) {
+    current++;
+    cursor = addDays(cursor, -1);
+  }
+  return { current, longest };
+}
+
+function activityYears(activity = {}) {
+  const cur = new Date().getFullYear();
+  const yrs = new Set();
+  for (const [k, v] of Object.entries(activity)) {
+    if (v > 0 && /^\d{4}-\d{2}-\d{2}$/.test(k)) {
+      const y = Number(k.slice(0, 4));
+      if (y <= cur) yrs.add(y);
+    }
+  }
+  return [...yrs].sort((a, b) => b - a);
+}
+
+function buildHeatmapHtml(activity = {}, range = 'rolling', isMe = false) {
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const isRolling = range === 'rolling';
+  const yearNum = isRolling ? today.getFullYear() : Number(range);
+
+  const rangeStart = isRolling ? addDays(today, -364) : new Date(yearNum, 0, 1);
+  const rangeEnd = isRolling ? today : new Date(yearNum, 11, 31);
+  const gridStart = addDays(rangeStart, -rangeStart.getDay());
+
+  const weeks = [];
+  let wCursor = gridStart;
+  while (wCursor <= rangeEnd) {
+    const col = [];
+    for (let dow = 0; dow < 7; dow++) {
+      const d = addDays(wCursor, dow);
+      const inRange = d >= rangeStart && d <= rangeEnd && d <= today;
+      const key = localDateKey(d);
+      const count = inRange ? Math.max(0, Math.floor(Number(activity[key]) || 0)) : 0;
+      col.push({ d, key, count, inRange });
+    }
+    weeks.push(col);
+    wCursor = addDays(wCursor, 7);
+  }
+
+  let totalCh = 0, activeDays = 0;
+  for (const col of weeks) {
+    for (const cell of col) {
+      if (cell.inRange && cell.count > 0) {
+        totalCh += cell.count;
+        activeDays++;
+      }
+    }
+  }
+
+  const monthLabels = [];
+  let lastLabelCol = -4;
+  weeks.forEach((col, ci) => {
+    const firstOfMonth = col.find((c) => c.inRange && c.d.getDate() === 1) || (ci === 0 ? col.find((c) => c.inRange) : null);
+    if (firstOfMonth && ci - lastLabelCol >= 3) {
+      monthLabels.push({ col: ci, text: MONTHS[firstOfMonth.d.getMonth()] });
+      lastLabelCol = ci;
+    }
+  });
+
+  const streaks = computeStreaks(activity);
+  const years = activityYears(activity);
+  const periodLabel = isRolling ? 'in the last year' : `in ${yearNum}`;
+
+  const monthsRow = Array.from({ length: weeks.length }, (_, ci) => {
+    const hit = monthLabels.find((m) => m.col === ci);
+    return `<span>${hit ? hit.text : ''}</span>`;
+  }).join('');
+
+  const colsHtml = weeks.map((col) => `<div class="hm-col">${col.map((c) => {
+    if (!c.inRange) return '<span class="hm-cell hm-out" aria-hidden="true"></span>';
+    const lvl = activityLevel(c.count);
+    const label = formatDayLabel(c.d, c.count);
+    return `<button type="button" class="hm-cell l${lvl}" data-date="${c.key}" data-count="${c.count}" data-label="${esc(label)}" aria-label="${esc(label)}"></button>`;
+  }).join('')}</div>`).join('');
+
+  return `
+    <div class="hm-head">
+      <div>
+        <h3>Reading activity</h3>
+        <p class="hm-summary"><b>${totalCh.toLocaleString()}</b> ${totalCh === 1 ? 'chapter' : 'chapters'} ${periodLabel} · <b>${activeDays}</b> active ${activeDays === 1 ? 'day' : 'days'}</p>
+      </div>
+      <div class="hm-badges">
+        <span class="pill" title="Consecutive days reading up to today">🔥 ${streaks.current}d streak</span>
+        <span class="pill" title="Longest consecutive reading streak">🏆 ${streaks.longest}d best</span>
+        ${years.length ? `<div class="hm-years" role="group" aria-label="Activity range">
+          <button type="button" class="chip sm ${isRolling ? 'on' : ''}" data-hm-range="rolling">12m</button>
+          ${years.map((y) => `<button type="button" class="chip sm ${!isRolling && yearNum === y ? 'on' : ''}" data-hm-range="${y}">${y}</button>`).join('')}
+        </div>` : ''}
+      </div>
+    </div>
+    <div class="hm-scroll">
+      <div class="hm-board">
+        <div class="hm-months" style="--cols:${weeks.length}">${monthsRow}</div>
+        <div class="hm-body">
+          <div class="hm-days" aria-hidden="true"><span></span><span>Mon</span><span></span><span>Wed</span><span></span><span>Fri</span><span></span></div>
+          <div class="hm-grid" style="--cols:${weeks.length}">${colsHtml}</div>
+        </div>
+      </div>
+    </div>
+    <div class="hm-foot">
+      <span class="hint hm-readout">${isMe && !totalCh ? 'Log chapters read or tap +1 ch to start filling your calendar.' : 'Hover or tap a day to inspect chapters read.'}</span>
+      <div class="hm-legend" aria-hidden="true">
+        <span>Less</span>
+        <i class="hm-cell l0"></i><i class="hm-cell l1"></i><i class="hm-cell l2"></i><i class="hm-cell l3"></i><i class="hm-cell l4"></i>
+        <span>More</span>
+      </div>
+    </div>
+    <div class="hm-tip" role="status" hidden></div>`;
+}
+
+function mountHeatmap(panel, activity, isMe) {
+  let range = 'rolling';
+  const render = () => {
+    panel.innerHTML = buildHeatmapHtml(activity, range, isMe);
+    const tip = $('.hm-tip', panel);
+    const readout = $('.hm-readout', panel);
+    const scroll = $('.hm-scroll', panel);
+    if (scroll && range === 'rolling') scroll.scrollLeft = scroll.scrollWidth;
+
+    const showTip = (cell) => {
+      if (!cell || !tip) return;
+      tip.textContent = cell.dataset.label;
+      tip.hidden = false;
+      const pr = panel.getBoundingClientRect();
+      const cr = cell.getBoundingClientRect();
+      const left = Math.min(Math.max(cr.left - pr.left + cr.width / 2, 70), pr.width - 70);
+      const top = cr.top - pr.top - 10;
+      tip.style.left = left + 'px';
+      tip.style.top = top + 'px';
+    };
+    const hideTip = () => { if (tip) tip.hidden = true; };
+
+    panel.querySelectorAll('.hm-cell[data-date]').forEach((cell) => {
+      cell.addEventListener('mouseenter', () => showTip(cell));
+      cell.addEventListener('focus', () => showTip(cell));
+      cell.addEventListener('mouseleave', hideTip);
+      cell.addEventListener('blur', hideTip);
+      cell.addEventListener('click', () => {
+        if (readout) readout.textContent = cell.dataset.label;
+        showTip(cell);
+      });
+    });
+
+    panel.querySelectorAll('[data-hm-range]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        range = btn.dataset.hmRange;
+        render();
+      });
+    });
+  };
+  render();
+}
+
+async function recordReading(delta) {
+  if (!D.configured || !S.user || !(delta > 0)) return;
+  const key = localDateKey();
+  await D.logReadingActivity(S.user.uid, key, delta);
+  if (S.profile) {
+    S.profile.activity = { ...(S.profile.activity || {}), [key]: (S.profile.activity?.[key] || 0) + delta };
+  }
+}
+
+function entryMaxCh(entry) {
+  return entry?.chapters > 0 ? entry.chapters : UNKNOWN_MAX;
+}
+
+function canIncrementEntry(entry) {
+  return !!entry && (entry.progress || 0) < entryMaxCh(entry);
+}
+
 function card(m) {
   const mine = S.list.get(m.id);
   return `<a class="card" href="#/media/${m.id}">
@@ -203,6 +434,7 @@ async function route() {
     if (!parts.length) await viewHome(tok);
     else if (parts[0] === 'browse') await viewBrowse(tok, params);
     else if (parts[0] === 'media' && parts[1]) await viewMedia(tok, parts[1]);
+    else if (parts[0] === 'read' && parts[1] && parts[2]) await viewReader(tok, parts[1], parts[2], params);
     else if (parts[0] === 'u' && parts[1]) await viewProfile(tok, decodeURIComponent(parts[1]), params.get('tab'));
     else app.innerHTML = '<div class="empty"><h2>Page not found</h2><p><a class="btn" href="#/">Go home</a></p></div>';
   } catch (err) {
@@ -337,13 +569,30 @@ async function viewMedia(tok, id) {
           <div class="score-big">🟅 ${fmtScore(m.averageScore)} <small>AniList average</small></div>
           <div class="meta" style="margin-top:14px">${(m.genres || []).map((g) => `<a class="chip" href="#/browse?genre=${encodeURIComponent(g)}">${esc(g)}</a>`).join('')}</div>
           <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-            <button class="btn primary" data-act="edit-current">${mine ? `✎ ${esc(STATUS[mine.status])}${mine.score ? ' · 🟅 ' + mine.score : ''}` : '+ Add to my list'}</button>
+            <a class="btn primary" id="read-cta" hidden>Read Ch. 1</a>
+            <button class="btn ${mine ? '' : 'primary'}" id="edit-cta" data-act="edit-current">${mine ? `✎ ${esc(STATUS[mine.status])}${mine.score ? ' · 🟅 ' + mine.score : ''}` : '+ Add to my list'}</button>
+            ${canIncrementEntry(mine) ? `<button class="btn" data-act="plus-one" data-id="${m.id}" title="Log 1 chapter read today">+1 ch (${mine.progress || 0}${mine.chapters ? '/' + mine.chapters : ''})</button>` : ''}
             ${mine?.favorite ? '<span class="heart">♥ Favourite</span>' : ''}
           </div>
         </div>
       </div>
     </section>
     <div class="cols">
+      <section class="panel glass" id="chapters-panel">
+        <div class="ch-head">
+          <div>
+            <h3>Chapters</h3>
+            <p class="hint" id="ch-feed-status" style="margin:2px 0 0">Loading chapters from MangaDex…</p>
+          </div>
+          <div class="ch-controls">
+            <select class="sel sm" id="ch-lang" aria-label="Chapter language">
+              ${Object.entries(R.READER_LANGS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}
+            </select>
+            <button type="button" class="btn sm" id="ch-order">Oldest first</button>
+          </div>
+        </div>
+        <div id="ch-list" class="ch-list"></div>
+      </section>
       <section class="panel glass"><h3>Synopsis</h3><p class="desc">${esc(A.cleanDescription(m.description)) || 'No synopsis available.'}</p>
         ${staff ? `<p class="hint" style="margin-top:14px">${staff}</p>` : ''}
         ${tags.length ? `<div class="meta" style="margin-top:10px">${tags.map((t) => `<span class="pill">${esc(t.name)}</span>`).join('')}</div>` : ''}
@@ -361,8 +610,408 @@ async function viewMedia(tok, id) {
       if (pill) { pill.textContent = `${n} ch`; pill.hidden = false; }
     });
   }
+
+  // Load readable chapters from MangaDex via Netlify Function.
+  const langSel = $('#ch-lang');
+  const orderBtn = $('#ch-order');
+  let feedLang = localStorage.getItem('koma_reader_lang') || 'en';
+  if (!R.READER_LANGS[feedLang]) feedLang = 'en';
+  langSel.value = feedLang;
+  let descOrder = false;
+  let latestFeed = null;
+
+  const formatChDate = (iso) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  };
+
+  const renderFeed = () => {
+    const box = $('#ch-list');
+    const st = $('#ch-feed-status');
+    const cta = $('#read-cta');
+    const editBtn = $('#edit-cta');
+    if (!box || !latestFeed) return;
+    const rows = latestFeed.chapters || [];
+    if (!latestFeed.found || !rows.length) {
+      st.textContent = latestFeed.found
+        ? `No ${R.READER_LANGS[feedLang]} chapters uploaded on MangaDex.`
+        : 'Series not matched on MangaDex.';
+      box.innerHTML = '';
+      if (cta) cta.hidden = true;
+      return;
+    }
+
+    const hosted = rows.filter((c) => c.pages > 0 || !c.externalUrl);
+    st.innerHTML = `${rows.length} ${rows.length === 1 ? 'upload' : 'uploads'} via <a href="https://mangadex.org/title/${esc(latestFeed.mangaId)}" target="_blank" rel="noopener" style="text-decoration:underline">MangaDex</a>`;
+
+    if (cta && hosted.length) {
+      const progress = mine?.progress || 0;
+      const nextCh = hosted.find((c) => {
+        const n = parseFloat(c.chapter);
+        return Number.isFinite(n) ? n > progress : false;
+      }) || hosted[0];
+      cta.href = `#/read/${m.id}/${nextCh.id}?lang=${encodeURIComponent(feedLang)}`;
+      cta.textContent = progress > 0 && nextCh.chapter
+        ? `Continue · Ch. ${nextCh.chapter}`
+        : (nextCh.chapter ? `Read Ch. ${nextCh.chapter}` : 'Read now');
+      cta.hidden = false;
+      if (editBtn) editBtn.classList.remove('primary');
+    } else if (cta) {
+      cta.hidden = true;
+    }
+
+    const ordered = descOrder ? [...rows].reverse() : rows;
+    const progress = mine?.progress || 0;
+    box.innerHTML = ordered.map((c) => {
+      const num = parseFloat(c.chapter);
+      const isRead = Number.isFinite(num) && progress > 0 && num <= progress;
+      const chLabel = c.chapter != null ? `Ch. ${esc(c.chapter)}` : 'Oneshot';
+      const volLabel = c.volume ? `Vol. ${esc(c.volume)} · ` : '';
+      const groupText = c.groups?.length ? c.groups.map(esc).join(', ') : 'No group';
+      const dateText = formatChDate(c.publishedAt);
+      const meta = [volLabel + groupText, dateText, c.pages ? `${c.pages}p` : ''].filter(Boolean).join(' · ');
+
+      if (c.externalUrl && c.pages === 0) {
+        return `<a class="ch-row external ${isRead ? 'read' : ''}" href="${esc(c.externalUrl)}" target="_blank" rel="noopener noreferrer">
+          <div class="ch-main"><b>${chLabel}${c.title ? ` — ${esc(c.title)}` : ''}</b><small>${meta}</small></div>
+          <span class="pill">External ↗</span>
+        </a>`;
+      }
+      return `<a class="ch-row ${isRead ? 'read' : ''}" href="#/read/${m.id}/${c.id}?lang=${encodeURIComponent(feedLang)}">
+        <div class="ch-main"><b>${chLabel}${c.title ? ` — ${esc(c.title)}` : ''}</b><small>${meta}</small></div>
+        ${isRead ? '<span class="pill ok">Read</span>' : '<span class="ch-go">Read →</span>'}
+      </a>`;
+    }).join('');
+  };
+
+  const loadFeed = async () => {
+    const st = $('#ch-feed-status');
+    const box = $('#ch-list');
+    if (st) st.textContent = 'Loading chapters from MangaDex…';
+    if (box) box.innerHTML = '';
+    try {
+      latestFeed = await R.getChapterFeed(m.id, [m.title.english, m.title.romaji, ...(m.synonyms || [])], feedLang);
+      if (tok !== S.token) return;
+      renderFeed();
+    } catch (err) {
+      if (tok !== S.token) return;
+      if (st) st.textContent = err.message;
+    }
+  };
+
+  langSel.addEventListener('change', () => {
+    feedLang = langSel.value;
+    localStorage.setItem('koma_reader_lang', feedLang);
+    loadFeed();
+  });
+  orderBtn.addEventListener('click', () => {
+    descOrder = !descOrder;
+    orderBtn.textContent = descOrder ? 'Newest first' : 'Oldest first';
+    renderFeed();
+  });
+  loadFeed();
 }
 const card2 = (m) => card({ ...m, startDate: null });
+
+/* ---------- In-page Reader ---------- */
+const sessionReadChapters = new Set();
+
+function pickNeighborChapter(hosted, currentIdx, dir) {
+  const cur = hosted[currentIdx];
+  if (!cur) return null;
+  const curNum = parseFloat(cur.chapter);
+  const curGroup = cur.groups?.[0] || '';
+  const step = dir > 0 ? 1 : -1;
+
+  for (let i = currentIdx + step; i >= 0 && i < hosted.length; i += step) {
+    const cand = hosted[i];
+    const candNum = parseFloat(cand.chapter);
+    if (Number.isFinite(curNum) && Number.isFinite(candNum) && candNum === curNum) continue;
+    // Prefer the same scanlation group when multiple uploads exist for the target chapter number.
+    if (curGroup && Number.isFinite(candNum)) {
+      const sameGroup = hosted.find((x) => parseFloat(x.chapter) === candNum && x.groups?.[0] === curGroup);
+      if (sameGroup) return sameGroup;
+    }
+    return cand;
+  }
+  return null;
+}
+
+async function markChapterProgress(media, chNum, { silent = false } = {}) {
+  if (!D.configured || !S.user || !S.profile) {
+    if (!silent) toast('Sign in to track chapters read.');
+    return false;
+  }
+  const existing = S.list.get(media.id);
+  const maxCh = media.chapters || media.mdChapters || UNKNOWN_MAX;
+  const target = Number.isFinite(chNum) ? Math.min(maxCh, Math.max(0, Math.floor(chNum))) : null;
+  const prev = existing?.progress || 0;
+
+  if (existing) {
+    const nextProgress = target !== null && target > prev ? target : prev;
+    const delta = nextProgress - prev;
+    if (delta <= 0 && silent) return false;
+    const nextStatus = existing.status === 'planning' ? 'reading' : existing.status;
+    const entry = { ...existing, progress: nextProgress, status: nextStatus };
+    await D.saveEntry(S.user.uid, entry);
+    S.list.set(media.id, { ...entry, updatedAt: Date.now() });
+    await recordReading(delta > 0 ? delta : 1);
+    toast(delta > 0 ? `Tracked up to Ch. ${nextProgress}` : 'Logged 1 chapter today');
+    return true;
+  }
+
+  const startProgress = target !== null ? target : 1;
+  const base = entryFromMedia(media);
+  const entry = { ...base, status: 'reading', score: 0, progress: startProgress, favorite: false, review: '' };
+  await D.saveEntry(S.user.uid, entry);
+  S.list.set(media.id, { ...entry, updatedAt: Date.now() });
+  await recordReading(startProgress <= 25 ? startProgress : 1);
+  toast(`Added & tracked Ch. ${startProgress}`);
+  return true;
+}
+
+async function viewReader(tok, mediaId, chapterId, params) {
+  const lang = params.get('lang') || localStorage.getItem('koma_reader_lang') || 'en';
+  app.innerHTML = `<div class="reader-loading glass panel"><p class="hint" style="margin:0">Loading chapter…</p></div>`;
+
+  const [m, chap] = await Promise.all([A.getMedia(mediaId), R.getChapterPages(chapterId)]);
+  if (tok !== S.token) return;
+  if (!m) throw new Error('Series not found.');
+  currentMedia = m;
+
+  const chMeta = chap.meta || {};
+  const chNum = parseFloat(chMeta.chapter);
+  const chLabel = chMeta.chapter != null ? `Ch. ${chMeta.chapter}` : 'Chapter';
+  const groupText = chMeta.groups?.length ? chMeta.groups.join(', ') : 'Independent / No group';
+  document.title = `${chLabel} · ${A.title(m)} · KOMA`;
+
+  let mode = localStorage.getItem('koma_reader_mode') === 'single' ? 'single' : 'vertical';
+  let saver = localStorage.getItem('koma_reader_saver') !== '0';
+  let widthMode = localStorage.getItem('koma_reader_width') || 'compact';
+  let autoTrack = localStorage.getItem('koma_reader_autotrack') !== '0';
+  let pageIdx = 0;
+
+  let hosted = [];
+  let prevCh = null;
+  let nextCh = null;
+
+  const buildNavHref = (ch) => `#/read/${m.id}/${ch.id}?lang=${encodeURIComponent(lang)}`;
+
+  app.innerHTML = `
+    <div class="reader-shell">
+      <div class="reader-bar glass">
+        <div class="reader-bar-left">
+          <a class="btn sm" href="#/media/${m.id}">← Series</a>
+          <div class="reader-titles">
+            <b>${esc(A.title(m))}</b>
+            <small>${esc(chLabel)}${chMeta.title ? ` — ${esc(chMeta.title)}` : ''} · Scanlation: ${esc(groupText)}</small>
+          </div>
+        </div>
+        <div class="reader-bar-controls">
+          <button type="button" class="btn sm" id="rd-prev" disabled>← Prev</button>
+          <select class="sel sm" id="rd-jump" aria-label="Jump to chapter"><option>${esc(chLabel)}</option></select>
+          <button type="button" class="btn sm" id="rd-next" disabled>Next →</button>
+          <button type="button" class="btn sm" id="rd-mode" title="Switch reading layout">${mode === 'vertical' ? 'Strip' : 'Page'}</button>
+          <button type="button" class="btn sm" id="rd-width" title="Adjust page width" ${mode === 'single' ? 'hidden' : ''}>${widthMode === 'wide' ? 'Wide' : widthMode === 'full' ? 'Full' : 'Compact'}</button>
+          <button type="button" class="btn sm" id="rd-quality" title="Toggle image quality">${saver ? 'Data saver' : 'Original'}</button>
+        </div>
+      </div>
+
+      <div class="reader-stage w-${esc(widthMode)}" id="rd-stage"></div>
+
+      <div class="reader-foot glass panel">
+        <div class="reader-foot-meta">
+          <span class="hint">Provided via <a href="https://mangadex.org/chapter/${esc(chapterId)}" target="_blank" rel="noopener" style="text-decoration:underline">MangaDex</a> · Scanlation: <b>${esc(groupText)}</b></span>
+          ${S.user && S.profile ? `<label class="hint" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="rd-auto" ${autoTrack ? 'checked' : ''}> Auto-track when finished</label>` : ''}
+        </div>
+        <div class="reader-foot-actions">
+          <button type="button" class="btn" id="rd-prev-2" disabled>← Previous chapter</button>
+          <button type="button" class="btn" id="rd-mark">${sessionReadChapters.has(chapterId) ? '✓ Tracked' : `Mark ${esc(chLabel)} read`}</button>
+          <button type="button" class="btn primary" id="rd-next-2" disabled>Next chapter →</button>
+        </div>
+      </div>
+    </div>`;
+
+  const stage = $('#rd-stage');
+  const markBtn = $('#rd-mark');
+
+  const filesFor = () => {
+    const list = saver && chap.dataSaver?.length ? chap.dataSaver : chap.data;
+    return Array.isArray(list) ? list : [];
+  };
+
+  const trackCurrent = async ({ silent = false } = {}) => {
+    if (silent && sessionReadChapters.has(chapterId)) return;
+    try {
+      const did = await markChapterProgress(m, chNum, { silent });
+      if (did || silent) {
+        sessionReadChapters.add(chapterId);
+        if (markBtn) markBtn.textContent = '✓ Tracked';
+      }
+    } catch (err) {
+      if (!silent) toast(err.message);
+    }
+  };
+
+  let endObserver = null;
+  const renderStage = () => {
+    if (endObserver) { endObserver.disconnect(); endObserver = null; }
+    const files = filesFor();
+    const saverFiles = chap.dataSaver || [];
+    const widthBtn = $('#rd-width');
+    if (widthBtn) widthBtn.hidden = mode === 'single';
+
+    if (!files.length) {
+      stage.innerHTML = `<div class="empty glass panel"><h2>No hosted pages</h2><p class="hint">This chapter has no hosted images on MangaDex${chMeta.externalUrl ? ' and is hosted externally.' : '.'}</p>${chMeta.externalUrl ? `<a class="btn primary" href="${esc(chMeta.externalUrl)}" target="_blank" rel="noopener noreferrer">Open external reader ↗</a>` : ''}</div>`;
+      return;
+    }
+
+    if (mode === 'vertical') {
+      stage.className = `reader-stage vertical w-${widthMode}`;
+      stage.innerHTML = files.map((file, i) => {
+        const src = R.pageImageUrl({ baseUrl: chap.baseUrl, hash: chap.hash, file, saver });
+        return `<img class="rd-page" data-idx="${i}" ${i > 2 ? 'loading="lazy"' : ''} src="${esc(src)}" alt="Page ${i + 1} of ${files.length}">`;
+      }).join('') + '<div id="rd-end-sentinel" style="height:1px;width:100%"></div>';
+
+      stage.querySelectorAll('img.rd-page').forEach((img) => {
+        img.addEventListener('error', () => {
+          const i = Number(img.dataset.idx);
+          if (!img.dataset.fb && !saver && saverFiles[i]) {
+            img.dataset.fb = '1';
+            img.src = R.pageImageUrl({ baseUrl: chap.baseUrl, hash: chap.hash, file: saverFiles[i], saver: true });
+          } else {
+            img.alt = `Failed to load page ${i + 1}`;
+          }
+        });
+      });
+
+      const sentinel = $('#rd-end-sentinel', stage);
+      if (sentinel && autoTrack && S.user && S.profile) {
+        endObserver = new IntersectionObserver((entries) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            endObserver?.disconnect();
+            trackCurrent({ silent: true });
+          }
+        }, { threshold: 0.1 });
+        endObserver.observe(sentinel);
+      }
+    } else {
+      pageIdx = Math.min(Math.max(0, pageIdx), files.length - 1);
+      stage.className = 'reader-stage single';
+      const file = files[pageIdx];
+      const src = R.pageImageUrl({ baseUrl: chap.baseUrl, hash: chap.hash, file, saver });
+      stage.innerHTML = `
+        <div class="rd-single-nav">
+          <button type="button" class="btn sm" id="rd-pg-prev" ${pageIdx === 0 ? 'disabled' : ''}>← Prev page</button>
+          <span class="pill">Page ${pageIdx + 1} / ${files.length}</span>
+          <button type="button" class="btn sm" id="rd-pg-next">${pageIdx === files.length - 1 ? (nextCh ? 'Next ch →' : 'Finish') : 'Next page →'}</button>
+        </div>
+        <div class="rd-single-frame" id="rd-frame">
+          <img class="rd-page" src="${esc(src)}" alt="Page ${pageIdx + 1} of ${files.length}">
+          <div class="rd-tap left" data-pg="-1" aria-label="Previous page"></div>
+          <div class="rd-tap right" data-pg="1" aria-label="Next page"></div>
+        </div>`;
+
+      const img = $('.rd-page', stage);
+      img.addEventListener('error', () => {
+        if (!img.dataset.fb && !saver && saverFiles[pageIdx]) {
+          img.dataset.fb = '1';
+          img.src = R.pageImageUrl({ baseUrl: chap.baseUrl, hash: chap.hash, file: saverFiles[pageIdx], saver: true });
+        }
+      });
+
+      // Preload next page for snappy page turns.
+      if (pageIdx + 1 < files.length) {
+        const pre = new Image();
+        pre.src = R.pageImageUrl({ baseUrl: chap.baseUrl, hash: chap.hash, file: files[pageIdx + 1], saver });
+      }
+      if (pageIdx === files.length - 1 && autoTrack && S.user && S.profile) {
+        trackCurrent({ silent: true });
+      }
+
+      const stepPage = (delta) => {
+        if (delta < 0 && pageIdx > 0) { pageIdx--; renderStage(); window.scrollTo({ top: 0 }); }
+        else if (delta > 0 && pageIdx < files.length - 1) { pageIdx++; renderStage(); window.scrollTo({ top: 0 }); }
+        else if (delta > 0 && pageIdx === files.length - 1 && nextCh) { location.hash = buildNavHref(nextCh); }
+      };
+      $('#rd-pg-prev', stage).addEventListener('click', () => stepPage(-1));
+      $('#rd-pg-next', stage).addEventListener('click', () => stepPage(1));
+      stage.querySelectorAll('[data-pg]').forEach((el) => el.addEventListener('click', () => stepPage(Number(el.dataset.pg))));
+    }
+  };
+
+  renderStage();
+
+  const onKey = (e) => {
+    if (tok !== S.token) { document.removeEventListener('keydown', onKey); return; }
+    if (mode !== 'single' || e.target.closest('input,select,textarea')) return;
+    const files = filesFor();
+    if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+      e.preventDefault();
+      if (pageIdx < files.length - 1) { pageIdx++; renderStage(); window.scrollTo({ top: 0 }); }
+      else if (nextCh) location.hash = buildNavHref(nextCh);
+    } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+      e.preventDefault();
+      if (pageIdx > 0) { pageIdx--; renderStage(); window.scrollTo({ top: 0 }); }
+      else if (prevCh) location.hash = buildNavHref(prevCh);
+    }
+  };
+  document.addEventListener('keydown', onKey);
+
+  $('#rd-mode').addEventListener('click', (e) => {
+    mode = mode === 'vertical' ? 'single' : 'vertical';
+    localStorage.setItem('koma_reader_mode', mode);
+    e.target.textContent = mode === 'vertical' ? 'Strip' : 'Page';
+    renderStage();
+  });
+  $('#rd-width').addEventListener('click', (e) => {
+    const order = ['compact', 'wide', 'full'];
+    widthMode = order[(order.indexOf(widthMode) + 1) % order.length];
+    localStorage.setItem('koma_reader_width', widthMode);
+    e.target.textContent = widthMode === 'wide' ? 'Wide' : widthMode === 'full' ? 'Full' : 'Compact';
+    renderStage();
+  });
+  $('#rd-quality').addEventListener('click', (e) => {
+    saver = !saver;
+    localStorage.setItem('koma_reader_saver', saver ? '1' : '0');
+    e.target.textContent = saver ? 'Data saver' : 'Original';
+    renderStage();
+  });
+  $('#rd-auto')?.addEventListener('change', (e) => {
+    autoTrack = e.target.checked;
+    localStorage.setItem('koma_reader_autotrack', autoTrack ? '1' : '0');
+  });
+  markBtn.addEventListener('click', () => trackCurrent({ silent: false }));
+
+  // Load series feed in background to populate prev/next/jump controls.
+  R.getChapterFeed(m.id, [m.title.english, m.title.romaji, ...(m.synonyms || [])], lang).then((feed) => {
+    if (tok !== S.token || !feed?.chapters?.length) return;
+    hosted = feed.chapters.filter((c) => c.pages > 0 || !c.externalUrl);
+    const idx = hosted.findIndex((c) => c.id === chapterId);
+    if (idx !== -1) {
+      prevCh = pickNeighborChapter(hosted, idx, -1);
+      nextCh = pickNeighborChapter(hosted, idx, 1);
+    }
+    const jump = $('#rd-jump');
+    if (jump && hosted.length) {
+      jump.innerHTML = hosted.map((c) => `<option value="${esc(c.id)}" ${c.id === chapterId ? 'selected' : ''}>${c.chapter != null ? `Ch. ${esc(c.chapter)}` : 'Oneshot'}${c.groups?.[0] ? ` (${esc(c.groups[0])})` : ''}</option>`).join('');
+      jump.addEventListener('change', () => { location.hash = `#/read/${m.id}/${jump.value}?lang=${encodeURIComponent(lang)}`; });
+    }
+    const wireNav = (btn, target) => {
+      if (!btn || !target) return;
+      btn.disabled = false;
+      btn.addEventListener('click', async () => {
+        if (target === nextCh && autoTrack && S.user && S.profile) await trackCurrent({ silent: true });
+        location.hash = buildNavHref(target);
+      });
+    };
+    wireNav($('#rd-prev'), prevCh);
+    wireNav($('#rd-prev-2'), prevCh);
+    wireNav($('#rd-next'), nextCh);
+    wireNav($('#rd-next-2'), nextCh);
+  }).catch(() => {});
+}
 
 /* ---------- Entry editor ---------- */
 function openEntryModal(base, existing) {
@@ -370,6 +1019,7 @@ function openEntryModal(base, existing) {
   if (!S.user) return openAuth();
   if (!S.profile) return openProfileSetup();
   const e = { status: 'reading', score: 0, progress: 0, favorite: false, review: '', ...existing };
+  const oldProgress = Math.max(0, Math.floor(+existing?.progress || 0));
   // Chapters read can never exceed the series' total. The total comes from AniList, or MangaDex for ongoing series.
   let maxCh = base.chapters > 0 ? base.chapters : UNKNOWN_MAX;
   const hintText = () => (base.chapters > 0 ? `Max ${base.chapters}` : `Total unknown (max ${UNKNOWN_MAX})`);
@@ -382,6 +1032,13 @@ function openEntryModal(base, existing) {
       <div class="row">
         <div class="field"><label>Status</label><select name="status">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${k === e.status ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
         <div class="field"><label>Chapters read</label><input type="number" name="progress" min="0" max="${maxCh}" step="1" value="${e.progress}"><span class="hint" id="ch-hint">${esc(hintText())}</span></div>
+      </div>
+      <div id="log-today-wrap" class="log-today" hidden>
+        <label style="display:flex;gap:10px;align-items:center;cursor:pointer">
+          <input type="checkbox" name="logToday">
+          <span id="log-today-lbl">Log to today's reading tracker</span>
+        </label>
+        <span class="hint" id="log-today-hint"></span>
       </div>
       <div class="field"><label>Your rating</label>
         <div class="range-row"><input type="range" name="score" min="0" max="10" step="1" value="${e.score}"><output>${e.score ? e.score + ' / 10' : 'Unrated'}</output></div>
@@ -397,12 +1054,33 @@ function openEntryModal(base, existing) {
     </form>`, (m) => {
     const form = $('#entry-form', m);
     const out = $('output', m);
+    const logWrap = $('#log-today-wrap', m);
+    const logLbl = $('#log-today-lbl', m);
+    const logHint = $('#log-today-hint', m);
+    let logTouched = false;
+    form.logToday.addEventListener('change', () => { logTouched = true; });
+    const syncLogToday = () => {
+      const cur = Math.min(maxCh, Math.max(0, Math.floor(+form.progress.value || 0)));
+      const delta = cur - oldProgress;
+      if (delta > 0) {
+        logWrap.hidden = false;
+        logLbl.textContent = `Log +${delta} ${delta === 1 ? 'chapter' : 'chapters'} to today's reading tracker`;
+        const autoCheck = existing ? delta <= 50 : delta <= 25;
+        if (!logTouched) form.logToday.checked = autoCheck;
+        logHint.textContent = !autoCheck ? 'Unchecked for large backfills — check if you read these today.' : '';
+      } else {
+        logWrap.hidden = true;
+        if (!logTouched) form.logToday.checked = false;
+      }
+    };
+    syncLogToday();
     form.score.addEventListener('input', () => { out.textContent = +form.score.value ? form.score.value + ' / 10' : 'Unrated'; });
     const clampProgress = () => {
       let v = Math.floor(+form.progress.value);
-      if (Number.isNaN(v)) return;
+      if (Number.isNaN(v)) { syncLogToday(); return; }
       if (v > maxCh) form.progress.value = maxCh;
       else if (v < 0) form.progress.value = 0;
+      syncLogToday();
     };
     form.progress.addEventListener('input', clampProgress);
     form.progress.addEventListener('change', clampProgress);
@@ -423,20 +1101,26 @@ function openEntryModal(base, existing) {
       });
     }
     form.status.addEventListener('change', () => {
-      if (form.status.value === 'completed' && base.chapters && !+form.progress.value) form.progress.value = base.chapters;
+      if (form.status.value === 'completed' && base.chapters && !+form.progress.value) {
+        form.progress.value = base.chapters;
+        syncLogToday();
+      }
     });
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const btn = form.querySelector('[type=submit]');
       btn.disabled = true;
+      const nextProgress = Math.min(maxCh, Math.max(0, Math.floor(+form.progress.value || 0)));
+      const delta = nextProgress - oldProgress;
       const entry = {
         mediaId: base.mediaId, title: base.title, cover: base.cover || '', type: base.type || '', chapters: base.chapters || 0, chaptersFinal: !!base.chaptersFinal,
-        status: form.status.value, score: +form.score.value, progress: Math.min(maxCh, Math.max(0, Math.floor(+form.progress.value || 0))),
+        status: form.status.value, score: +form.score.value, progress: nextProgress,
         favorite: form.favorite.checked, review: form.review.value.trim(),
       };
       try {
         await D.saveEntry(S.user.uid, entry);
         S.list.set(entry.mediaId, { ...entry, updatedAt: Date.now() });
+        if (delta > 0 && form.logToday.checked) await recordReading(delta);
         closeModal(); toast('Saved'); route();
       } catch (err) { $('#entry-err', m).textContent = err.message; btn.disabled = false; }
     });
@@ -515,7 +1199,7 @@ async function viewProfile(tok, username, tab = 'overview') {
         </div>
         ${showReview && e.review ? `<div class="rev">${esc(e.review)}</div>` : ''}
       </div>
-      ${isMe ? `<div class="acts"><button class="btn sm" data-act="edit-entry" data-id="${e.mediaId}">Edit</button></div>` : ''}
+      ${isMe ? `<div class="acts">${e.status === 'reading' && canIncrementEntry(e) ? `<button class="btn sm" data-act="plus-one" data-id="${e.mediaId}" title="Log 1 chapter read today">+1 ch</button>` : ''}<button class="btn sm" data-act="edit-entry" data-id="${e.mediaId}">Edit</button></div>` : ''}
     </div>`;
 
   const body = $('#tab-body');
@@ -525,12 +1209,14 @@ async function viewProfile(tok, username, tab = 'overview') {
     const dist = Array.from({ length: 10 }, (_, i) => rated.filter((e) => e.score === 10 - i).length);
     const max = Math.max(1, ...dist);
     body.innerHTML = `<div class="cols">
+      <section class="panel glass hm-panel" id="hm-panel"></section>
       ${favs.length ? `<section class="section"><div class="section-head"><h2>Favourites</h2></div><div class="rail">${favs.slice(0, 12).map((e) => `
         <a class="card" href="#/media/${e.mediaId}"><div class="cover"><img src="${esc(safeImg(e.cover))}" alt=""><span class="tag">${e.score ? '🟅 ' + e.score : '♥'}</span></div><div class="ctitle">${esc(e.title)}</div></a>`).join('')}</div></section>` : ''}
       ${rated.length ? `<section class="panel glass"><h3>Rating distribution</h3><div class="dist">${dist.map((n, i) => `<div><span>${10 - i}</span><span class="bar"><i style="width:${(n / max) * 100}%"></i></span><span>${n}</span></div>`).join('')}</div></section>` : ''}
       <section class="section"><div class="section-head"><h2>Recently updated</h2></div>
         ${entries.length ? `<div class="list">${entries.slice(0, 5).map((e) => entryRow(e, true)).join('')}</div>` : empty(isMe ? 'Your list is empty. <a href="#/browse"><b>Find something to read →</b></a>' : 'Nothing here yet.')}
       </section></div>`;
+    mountHeatmap($('#hm-panel', body), (isMe && S.profile?.activity) || p.activity || {}, isMe);
   } else if (tab === 'list') {
     body.innerHTML = `<div class="chips" style="margin-bottom:16px" id="status-chips"><button class="chip on" data-st="">All</button>${Object.entries(STATUS).map(([k, v]) => `<button class="chip" data-st="${k}">${v} (${count(k)})</button>`).join('')}</div><div class="list" id="list-body"></div>`;
     const draw = (st) => {
@@ -705,6 +1391,25 @@ document.addEventListener('click', async (e) => {
   else if (act === 'edit-entry') {
     const ex = S.list.get(Number(el.dataset.id)) || S.viewingEntries?.find((x) => x.mediaId === Number(el.dataset.id));
     if (ex) openEntryModal(ex, ex);
+  }
+  else if (act === 'plus-one') {
+    if (!S.user || !S.profile) return;
+    const ex = S.list.get(Number(el.dataset.id));
+    if (!ex || !canIncrementEntry(ex)) return;
+    el.disabled = true;
+    const nextProgress = (ex.progress || 0) + 1;
+    const nextStatus = ex.status === 'planning' ? 'reading' : ex.status;
+    const updated = { ...ex, progress: nextProgress, status: nextStatus };
+    try {
+      await D.saveEntry(S.user.uid, updated);
+      S.list.set(updated.mediaId, { ...updated, updatedAt: Date.now() });
+      await recordReading(1);
+      toast(`Logged ch. ${nextProgress}`);
+      route();
+    } catch (err) {
+      el.disabled = false;
+      toast(err.message);
+    }
   }
   else if (act === 'copy-link') {
     try { await navigator.clipboard.writeText(location.href); toast('Link copied'); } catch { toast(location.href); }
