@@ -91,12 +91,14 @@ export async function getMedia(id) {
     `query ($id:Int) {
       Media(id:$id, type:MANGA) {
         ${CARD}
+        idMal
         bannerImage
         description(asHtml:false)
         popularity
         favourites
         isAdult
         synonyms
+        externalLinks { id url site type language color }
         tags { name rank isMediaSpoiler }
         staff(perPage:4) { edges { role node { name { full } } } }
         characters(perPage:8, sort:[ROLE,RELEVANCE]) { nodes { id name { full } image { medium } } }

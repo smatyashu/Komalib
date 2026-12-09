@@ -27,14 +27,37 @@ function reply(status, body, maxAge = 0) {
   };
 }
 
-async function findMangaByAnilist(anilistId, titles) {
+const normTitle = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+function candidateTitles(m) {
+  const titles = Object.values(m?.attributes?.title || {});
+  const alts = (m?.attributes?.altTitles || []).flatMap((o) => Object.values(o || {}));
+  return new Set([...titles, ...alts].map(normTitle).filter(Boolean));
+}
+
+async function findMangaByIdsOrTitle(anilistId, malId, year, titles) {
+  const want = new Set(titles.map(normTitle).filter(Boolean));
+  let titleFallback = null;
   for (const title of titles) {
     const p = new URLSearchParams({ title, limit: '10', 'order[relevance]': 'desc' });
     const list = await md('/manga?' + p);
-    const hit = (list.data || []).find((m) => String(m.attributes?.links?.al) === anilistId);
-    if (hit) return hit;
+    const items = list.data || [];
+    const byAl = items.find((m) => String(m.attributes?.links?.al) === anilistId);
+    if (byAl) return byAl;
+    if (malId) {
+      const byMal = items.find((m) => String(m.attributes?.links?.mal) === malId);
+      if (byMal) return byMal;
+    }
+    if (!titleFallback) {
+      titleFallback = items.find((m) => {
+        const cy = Number(m.attributes?.year);
+        if (year && cy && Math.abs(cy - year) > 1) return false;
+        for (const t of candidateTitles(m)) if (want.has(t)) return true;
+        return false;
+      }) || null;
+    }
   }
-  return null;
+  return titleFallback;
 }
 
 function mapChapter(ch) {
@@ -70,6 +93,8 @@ function sortChapters(list) {
 async function handleFeed(event, qs) {
   const id = String(qs.id || '').trim();
   if (!/^\d{1,9}$/.test(id)) return reply(400, { error: 'id must be an AniList id' });
+  const mal = /^\d{1,9}$/.test(String(qs.mal || '').trim()) ? String(qs.mal).trim() : '';
+  const year = /^\d{4}$/.test(String(qs.year || '').trim()) ? Number(qs.year) : 0;
 
   const titles = (event.multiValueQueryStringParameters?.t || (qs.t ? [qs.t] : []))
     .map((s) => String(s).slice(0, 200).trim())
@@ -79,7 +104,7 @@ async function handleFeed(event, qs) {
 
   const lang = LANG_RE.test(String(qs.lang || '').trim()) ? String(qs.lang).trim().toLowerCase() : 'en';
 
-  const manga = await findMangaByAnilist(id, titles);
+  const manga = await findMangaByIdsOrTitle(id, mal, year, titles);
   if (!manga) return reply(200, { found: false, mangaId: null, chapters: [] }, 600);
 
   const all = [];

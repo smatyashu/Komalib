@@ -12,11 +12,13 @@ export const READER_LANGS = {
   ja: 'Japanese',
 };
 
-export function getChapterFeed(anilistId, titles = [], lang = 'en') {
+export function getChapterFeed(anilistId, titles = [], lang = 'en', opts = {}) {
   const key = `${anilistId}:${lang}`;
   if (!feedCache.has(key)) {
     feedCache.set(key, (async () => {
       const q = new URLSearchParams({ action: 'feed', id: String(anilistId), lang });
+      if (opts.mal) q.set('mal', String(opts.mal));
+      if (opts.year) q.set('year', String(opts.year));
       titles.filter(Boolean).slice(0, 4).forEach((t) => q.append('t', t));
       const res = await fetch('/.netlify/functions/reader?' + q);
       if (res.status === 404) {

@@ -356,6 +356,7 @@ button.hm-cell:hover, button.hm-cell:focus-visible { transform: scale(1.22); bor
 .ch-main b { display: block; font-size: 14.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ch-main small { display: block; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ch-go { color: var(--accent-soft); font-weight: 700; font-size: 13px; white-space: nowrap; }
+.ch-official { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,.08); }
 .pill.ok { color: var(--ok); border-color: rgba(120,214,160,.35); background: rgba(120,214,160,.12); }
 
 .reader-shell { display: grid; gap: 18px; }

@@ -550,6 +550,9 @@ async function viewMedia(tok, id) {
   const staff = (m.staff?.edges || []).map((e) => `${esc(e.node.name.full)} <span class="hint">(${esc(e.role)})</span>`).join(' · ');
   const chars = m.characters?.nodes || [];
   const recs = (m.recommendations?.nodes || []).map((n) => n.mediaRecommendation).filter(Boolean);
+  const extLinks = (m.externalLinks || [])
+    .filter((l) => /^https?:\/\//i.test(l?.url || '') && (l.type === 'STREAMING' || /webtoon|manga|tapas|viz|kodansha|tappytoon|lezhin|bookwalker|pocket|azuki|comikey/i.test(l.site || '')));
+  const lookupOpts = { mal: m.idMal, year: m.startDate?.year };
 
   app.innerHTML = `
     <section class="media-hero glass" style="--c:${color}">
@@ -592,6 +595,7 @@ async function viewMedia(tok, id) {
           </div>
         </div>
         <div id="ch-list" class="ch-list"></div>
+        ${extLinks.length ? `<div class="ch-official"><span class="hint">Official platforms:</span>${extLinks.map((l) => `<a class="chip sm" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.site)}${l.language ? ` (${esc(l.language)})` : ''} ↗</a>`).join('')}</div>` : ''}
       </section>
       <section class="panel glass"><h3>Synopsis</h3><p class="desc">${esc(A.cleanDescription(m.description)) || 'No synopsis available.'}</p>
         ${staff ? `<p class="hint" style="margin-top:14px">${staff}</p>` : ''}
@@ -601,9 +605,9 @@ async function viewMedia(tok, id) {
       ${recs.length ? `<section class="section"><div class="section-head"><h2>If you liked this</h2></div><div class="rail">${recs.map(card2).join('')}</div></section>` : ''}
     </div>`;
 
-  // Ongoing series have no chapter total on AniList: fetch the latest chapter number from MangaDex.
+  // Ongoing series have no chapter total on AniList: fetch the latest chapter number from MangaDex / MangaUpdates.
   if (!m.chapters) {
-    CH.getChapterTotal(m.id, [m.title.english, m.title.romaji]).then((n) => {
+    CH.getChapterTotal(m.id, [m.title.english, m.title.romaji, ...(m.synonyms || [])], lookupOpts).then((n) => {
       if (!n || tok !== S.token) return;
       m.mdChapters = n;
       const pill = $('#ch-pill');
@@ -691,7 +695,7 @@ async function viewMedia(tok, id) {
     if (st) st.textContent = 'Loading chapters from MangaDex…';
     if (box) box.innerHTML = '';
     try {
-      latestFeed = await R.getChapterFeed(m.id, [m.title.english, m.title.romaji, ...(m.synonyms || [])], feedLang);
+      latestFeed = await R.getChapterFeed(m.id, [m.title.english, m.title.romaji, ...(m.synonyms || [])], feedLang, lookupOpts);
       if (tok !== S.token) return;
       renderFeed();
     } catch (err) {
@@ -985,7 +989,7 @@ async function viewReader(tok, mediaId, chapterId, params) {
   markBtn.addEventListener('click', () => trackCurrent({ silent: false }));
 
   // Load series feed in background to populate prev/next/jump controls.
-  R.getChapterFeed(m.id, [m.title.english, m.title.romaji, ...(m.synonyms || [])], lang).then((feed) => {
+  R.getChapterFeed(m.id, [m.title.english, m.title.romaji, ...(m.synonyms || [])], lang, { mal: m.idMal, year: m.startDate?.year }).then((feed) => {
     if (tok !== S.token || !feed?.chapters?.length) return;
     hosted = feed.chapters.filter((c) => c.pages > 0 || !c.externalUrl);
     const idx = hosted.findIndex((c) => c.id === chapterId);
