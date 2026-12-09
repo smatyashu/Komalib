@@ -110,7 +110,8 @@ async function handleFeed(event, qs) {
   const all = [];
   let offset = 0;
   const limit = 500;
-  for (let page = 0; page < 3; page++) {
+  const nowMs = Date.now();
+  for (let page = 0; page < 8; page++) {
     const p = new URLSearchParams({
       limit: String(limit),
       offset: String(offset),
@@ -118,20 +119,25 @@ async function handleFeed(event, qs) {
       'order[chapter]': 'asc',
       'translatedLanguage[]': lang,
       'includes[]': 'scanlation_group',
+      includeExternalUrl: '0',
+      includeEmptyPages: '0',
     });
     ['safe', 'suggestive', 'erotica'].forEach((r) => p.append('contentRating[]', r));
     const feed = await md(`/manga/${manga.id}/feed?` + p);
-    const rows = (feed.data || []).map(mapChapter);
+    const rows = (feed.data || [])
+      .map(mapChapter)
+      .filter((c) => c.pages > 0 && !c.externalUrl && (!c.publishedAt || Date.parse(c.publishedAt) <= nowMs));
     all.push(...rows);
     const total = Number(feed.total) || rows.length;
-    offset += rows.length;
-    if (offset >= total || !rows.length) break;
+    offset += (feed.data || []).length;
+    if (offset >= total || !(feed.data || []).length) break;
   }
 
   return reply(200, {
     found: true,
     mangaId: manga.id,
     lang,
+    availableLanguages: Array.isArray(manga.attributes?.availableTranslatedLanguages) ? manga.attributes.availableTranslatedLanguages : [],
     chapters: sortChapters(all),
     source: 'mangadex',
   }, 1800);

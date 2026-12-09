@@ -591,7 +591,7 @@ async function viewMedia(tok, id) {
             <select class="sel sm" id="ch-lang" aria-label="Chapter language">
               ${Object.entries(R.READER_LANGS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}
             </select>
-            <button type="button" class="btn sm" id="ch-order">Oldest first</button>
+            <button type="button" class="btn sm" id="ch-order" title="Toggle ascending or descending chapter order">↑ Ascending</button>
           </div>
         </div>
         <div id="ch-list" class="ch-list"></div>
@@ -621,7 +621,8 @@ async function viewMedia(tok, id) {
   let feedLang = localStorage.getItem('koma_reader_lang') || 'en';
   if (!R.READER_LANGS[feedLang]) feedLang = 'en';
   langSel.value = feedLang;
-  let descOrder = false;
+  let descOrder = localStorage.getItem('koma_reader_order') === 'desc';
+  orderBtn.textContent = descOrder ? '↓ Descending' : '↑ Ascending';
   let latestFeed = null;
 
   const formatChDate = (iso) => {
@@ -636,20 +637,32 @@ async function viewMedia(tok, id) {
     const cta = $('#read-cta');
     const editBtn = $('#edit-cta');
     if (!box || !latestFeed) return;
-    const rows = latestFeed.chapters || [];
-    if (!latestFeed.found || !rows.length) {
+    const hosted = (latestFeed.chapters || []).filter((c) => c.pages > 0 && !c.externalUrl);
+
+    if (!latestFeed.found || !hosted.length) {
+      const altLangs = (latestFeed.availableLanguages || [])
+        .filter((l) => l !== feedLang && R.READER_LANGS[l]);
       st.textContent = latestFeed.found
-        ? `No ${R.READER_LANGS[feedLang]} chapters uploaded on MangaDex.`
+        ? `No hosted ${R.READER_LANGS[feedLang]} chapters available to read on-site.`
         : 'Series not matched on MangaDex.';
-      box.innerHTML = '';
+      box.innerHTML = altLangs.length
+        ? `<div class="ch-alt-langs"><span class="hint">Try another language on MangaDex:</span>${altLangs.map((l) => `<button type="button" class="chip sm" data-switch-lang="${esc(l)}">${esc(R.READER_LANGS[l])}</button>`).join('')}</div>`
+        : '';
+      box.querySelectorAll('[data-switch-lang]').forEach((b) => {
+        b.addEventListener('click', () => {
+          feedLang = b.dataset.switchLang;
+          langSel.value = feedLang;
+          localStorage.setItem('koma_reader_lang', feedLang);
+          loadFeed();
+        });
+      });
       if (cta) cta.hidden = true;
       return;
     }
 
-    const hosted = rows.filter((c) => c.pages > 0 || !c.externalUrl);
-    st.innerHTML = `${rows.length} ${rows.length === 1 ? 'upload' : 'uploads'} via <a href="https://mangadex.org/title/${esc(latestFeed.mangaId)}" target="_blank" rel="noopener" style="text-decoration:underline">MangaDex</a>`;
+    st.innerHTML = `${hosted.length} ${hosted.length === 1 ? 'chapter' : 'chapters'} readable on-site via <a href="https://mangadex.org/title/${esc(latestFeed.mangaId)}" target="_blank" rel="noopener" style="text-decoration:underline">MangaDex</a>`;
 
-    if (cta && hosted.length) {
+    if (cta) {
       const progress = mine?.progress || 0;
       const nextCh = hosted.find((c) => {
         const n = parseFloat(c.chapter);
@@ -661,11 +674,9 @@ async function viewMedia(tok, id) {
         : (nextCh.chapter ? `Read Ch. ${nextCh.chapter}` : 'Read now');
       cta.hidden = false;
       if (editBtn) editBtn.classList.remove('primary');
-    } else if (cta) {
-      cta.hidden = true;
     }
 
-    const ordered = descOrder ? [...rows].reverse() : rows;
+    const ordered = descOrder ? [...hosted].reverse() : hosted;
     const progress = mine?.progress || 0;
     box.innerHTML = ordered.map((c) => {
       const num = parseFloat(c.chapter);
@@ -676,12 +687,6 @@ async function viewMedia(tok, id) {
       const dateText = formatChDate(c.publishedAt);
       const meta = [volLabel + groupText, dateText, c.pages ? `${c.pages}p` : ''].filter(Boolean).join(' · ');
 
-      if (c.externalUrl && c.pages === 0) {
-        return `<a class="ch-row external ${isRead ? 'read' : ''}" href="${esc(c.externalUrl)}" target="_blank" rel="noopener noreferrer">
-          <div class="ch-main"><b>${chLabel}${c.title ? ` — ${esc(c.title)}` : ''}</b><small>${meta}</small></div>
-          <span class="pill">External ↗</span>
-        </a>`;
-      }
       return `<a class="ch-row ${isRead ? 'read' : ''}" href="#/read/${m.id}/${c.id}?lang=${encodeURIComponent(feedLang)}">
         <div class="ch-main"><b>${chLabel}${c.title ? ` — ${esc(c.title)}` : ''}</b><small>${meta}</small></div>
         ${isRead ? '<span class="pill ok">Read</span>' : '<span class="ch-go">Read →</span>'}
@@ -711,7 +716,8 @@ async function viewMedia(tok, id) {
   });
   orderBtn.addEventListener('click', () => {
     descOrder = !descOrder;
-    orderBtn.textContent = descOrder ? 'Newest first' : 'Oldest first';
+    localStorage.setItem('koma_reader_order', descOrder ? 'desc' : 'asc');
+    orderBtn.textContent = descOrder ? '↓ Descending' : '↑ Ascending';
     renderFeed();
   });
   loadFeed();
