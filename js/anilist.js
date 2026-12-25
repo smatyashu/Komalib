@@ -1,6 +1,8 @@
 // AniList GraphQL client (https://graphql.anilist.co). Cover images come from s4.anilist.co.
 const ENDPOINT = 'https://graphql.anilist.co';
 const cache = new Map();
+/** Raw GraphQL access for modules that need their own queries (list import). */
+export const query = (q, v) => gql(q, v);
 
 async function gql(query, variables = {}) {
   const key = query + JSON.stringify(variables);
@@ -30,6 +32,7 @@ const CARD = `
   countryOfOrigin
   startDate { year }
   genres
+  popularity
 `;
 
 export const GENRES = [
@@ -64,9 +67,11 @@ export function typeLabel(m) {
 }
 
 /** Browse / search. type: all | manga | manhwa | manhua | novel */
-export async function browse({ search, type = 'all', genre, sort, page = 1, perPage = 24 } = {}) {
+export async function browse({ search, type = 'all', genre, sort, page = 1, perPage = 24, minPopularity } = {}) {
   const vars = { page, perPage, sort: [sort || (search ? 'SEARCH_MATCH' : 'TRENDING_DESC')] };
   if (search) vars.search = search;
+  // Leave unused filters out entirely: AniList rejects a filter sent as null.
+  if (minPopularity) vars.pop = minPopularity;
   if (genre) vars.genre = genre;
   if (type === 'novel') vars.formatIn = ['NOVEL'];
   else vars.formatIn = ['MANGA', 'ONE_SHOT'];
@@ -75,10 +80,10 @@ export async function browse({ search, type = 'all', genre, sort, page = 1, perP
   if (type === 'manhua') vars.country = 'CN';
 
   const data = await gql(
-    `query ($page:Int,$perPage:Int,$search:String,$genre:String,$country:CountryCode,$formatIn:[MediaFormat],$sort:[MediaSort]) {
+    `query ($page:Int,$perPage:Int,$pop:Int,$search:String,$genre:String,$country:CountryCode,$formatIn:[MediaFormat],$sort:[MediaSort]) {
       Page(page:$page, perPage:$perPage) {
         pageInfo { hasNextPage currentPage }
-        media(type:MANGA, search:$search, genre:$genre, countryOfOrigin:$country, format_in:$formatIn, sort:$sort, isAdult:false) { ${CARD} }
+        media(type:MANGA, search:$search, genre:$genre, countryOfOrigin:$country, popularity_greater:$pop, format_in:$formatIn, sort:$sort, isAdult:false) { ${CARD} }
       }
     }`,
     vars

@@ -3,41 +3,80 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>KOMA · Track Your Comics</title>
-  <meta name="description" content="Rate, review and track the manga, manhwa and manhua you love. Build a profile and share your taste.">
+  <title>KOMA 駒 · Koma Library: Track Manga, Manhwa &amp; Manhua</title>
+  <meta name="description" content="KOMA (駒, Koma Library) is a free tracker for manga, manhwa and manhua. Rate and review series, log chapters, follow your reading streak and share your taste.">
+  <link rel="canonical" href="https://komalib.netlify.app/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="KOMA">
+  <meta property="og:title" content="KOMA 駒 · Koma Library">
+  <meta property="og:description" content="Track, rate and review manga, manhwa and manhua. Reading calendar, year in review and taste matching.">
+  <meta property="og:url" content="https://komalib.netlify.app/">
+  <meta property="og:image" content="https://komalib.netlify.app/icons/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="KOMA 駒 · Koma Library">
+  <meta name="twitter:description" content="Track, rate and review manga, manhwa and manhua.">
+  <meta name="twitter:image" content="https://komalib.netlify.app/icons/og-image.png">
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"KOMA","alternateName":["Koma Library","KOMA Library","駒"],"url":"https://komalib.netlify.app/","inLanguage":"en","description":"A free tracker for manga, manhwa and manhua."}</script>
   <meta name="theme-color" content="#050507">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%93%96%3C/text%3E%3C/svg%3E">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="KOMA">
   <link rel="preconnect" href="https://s4.anilist.co">
   <link rel="preconnect" href="https://graphql.anilist.co">
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
   <div class="bg" aria-hidden="true"><i></i><i></i><i></i></div>
+  <a class="skip" href="#app" onclick="document.getElementById('app').focus();return false">Skip to content</a>
 
-  <header class="nav glass">
-    <a class="logo" href="#/"><span>駒</span></a>
-    <form class="nav-search" id="nav-search" role="search">
-      <input type="search" name="q" placeholder="Search manga, manhwa, manhua…" autocomplete="off" aria-label="Search">
-    </form>
-    <nav class="nav-links">
-      <a href="#/browse">Browse</a>
-    </nav>
-    <div id="nav-user"></div>
-  </header>
+  <div class="shell">
+    <aside class="side" aria-label="Main">
+      <a class="logo" href="#/" aria-label="KOMA home"><span>駒</span></a>
+      <button class="side-add" type="button" data-act="add" aria-label="Add a series" title="Add a series"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+      <nav class="side-nav" id="rail-nav">
+        <a href="#/" data-nav="home" title="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Home</span></a>
+        <a href="#/library" data-nav="library" title="Library"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v16M10 4v16M14.500 4.500l5 15"/></svg><span>Library</span></a>
+        <a href="#/people" data-nav="people" title="People"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6.5 6.5 0 0 1 3.5 5.5"/></svg><span>People</span></a>
+        <a href="#/me" data-nav="me" title="Me"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Me</span></a>
+      </nav>
+      <button class="side-search" type="button" data-act="palette" aria-label="Menu and search" title="Menu (Ctrl K)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h16M4 15h16"/></svg></button>
+    </aside>
 
-  <div id="banner-setup" class="setup-banner glass" hidden>
-    Accounts are off until Firebase is configured. Browsing works. Edit <code>js/firebase-config.js</code> (see README).
+    <div class="stage">
+      <header class="topbar">
+        <button class="top-btn" type="button" data-act="palette" aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h16M4 15h16"/></svg></button>
+        <a class="logo top-logo" href="#/" aria-label="KOMA home">koma<span>駒</span></a>
+        <form class="nav-search" id="nav-search" role="search">
+          <input type="search" name="q" placeholder="Search series, or @people  ( / )" autocomplete="off" aria-label="Search">
+        </form>
+        <div id="nav-user"></div>
+        <button class="top-btn end" type="button" data-act="palette" aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></button>
+      </header>
+
+      <div id="banner-setup" class="setup-banner" hidden>
+        Accounts are off until Firebase is configured. Browsing works. Edit <code>js/firebase-config.js</code> (see README).
+      </div>
+
+      <main id="app" tabindex="-1">
+        <noscript><div class="empty"><h1>KOMA 駒 · Koma Library</h1><p>KOMA is a free tracker for manga, manhwa and manhua. It needs JavaScript to run. Please enable it to browse series and manage your list.</p><p><a href="terms.html">Terms</a> · <a href="privacy.html">Privacy</a> · <a href="cookies.html">Cookies</a> · <a href="legal-notice.html">Legal notice</a></p></div></noscript>
+      </main>
+
+      <footer class="foot">
+        <div class="foot-links"><a href="terms.html">Terms</a><a href="privacy.html">Privacy</a><a href="cookies.html">Cookies</a><a href="legal-notice.html">Legal notice</a></div>
+        <div>Data &amp; covers from AniList. Not affiliated with AniList.</div>
+      </footer>
+    </div>
   </div>
-
-  <main id="app" tabindex="-1"></main>
-
-  <footer class="foot">
-    Data &amp; covers from <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>. Not affiliated with AniList.
-  </footer>
 
   <div id="modal" class="modal" hidden></div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
 
   <script type="module" src="js/app.js"></script>
+  <script>if ("serviceWorker" in navigator && location.protocol !== "file:") addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));</script>
 </body>
 </html>

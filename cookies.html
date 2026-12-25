@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cookies and Storage · KOMA</title>
+  <meta name="description" content="What KOMA stores in your browser: only what is needed to run the site. No advertising or tracking.">
+  <meta name="theme-color" content="#050507">
+  <link rel="canonical" href="https://komalib.netlify.app/cookies.html">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/legal.css">
+</head>
+<body>
+  <header class="lh"><a class="logo" href="./" aria-label="KOMA home">駒</a><nav><a href="terms.html">Terms</a><a href="privacy.html">Privacy</a><a href="cookies.html">Cookies</a><a href="legal-notice.html">Legal notice</a></nav></header>
+  <main class="legal">
+    <h1>Cookies and Storage</h1>
+    <p class="upd">Last updated: 23 December 2026</p>
+
+    <h2>The short version</h2>
+    <p>KOMA does <b>not</b> use advertising, analytics or tracking cookies. It only stores data in your browser that is needed to provide the service you asked for, such as keeping you logged in. Because this storage is strictly necessary, it does not require your consent, and that is why we show a short notice instead of a consent form.</p>
+
+    <h2>What is stored</h2>
+    <table>
+      <thead><tr><th>Name</th><th>Where</th><th>Purpose</th><th>Duration</th></tr></thead>
+      <tbody>
+        <tr><td>Firebase login session (<code>firebaseLocalStorageDb</code>)</td><td>IndexedDB</td><td>Keeps you logged in. Strictly necessary if you have an account.</td><td>Until you log out</td></tr>
+        <tr><td><code>koma_notice_v1</code></td><td>Local storage</td><td>Remembers that you closed the storage notice.</td><td>Until you clear site data</td></tr>
+        <tr><td><code>koma_ch_*</code></td><td>Local storage</td><td>Caches chapter counts and release data so pages load faster and we send fewer requests.</td><td>30 minutes to 12 hours</td></tr>
+        <tr><td><code>koma-*</code> (service worker cache)</td><td>Cache storage</td><td>Lets the app shell open quickly and work offline when installed as an app.</td><td>Until the app is updated or you clear site data</td></tr>
+      </tbody>
+    </table>
+    <p>When you sign in with Google, Google may set its own cookies on its own domains. Those are governed by Google's policies.</p>
+
+    <h2>Content loaded from other services</h2>
+    <p>Series covers and data are loaded from AniList, and the login library from Google, esm.sh or jsDelivr. Your browser contacts those services directly, so they can see your IP address. See the <a href="privacy.html">Privacy Policy</a>.</p>
+
+    <h2>Controlling storage</h2>
+    <p>You can delete or block site data in your browser settings at any time. Blocking login storage means you cannot stay logged in. To see the notice again, clear this site's data.</p>
+
+    <h2>If this changes</h2>
+    <p>If we ever add analytics or other optional tracking, we will ask for your consent first and update this page.</p>
+
+  </main>
+  <footer class="lf"><a href="./">← Back to KOMA</a></footer>
+</body>
+</html>

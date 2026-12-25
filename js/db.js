@@ -67,7 +67,7 @@ export async function saveProfile(uid, data, oldUsername) {
     if (nameSnap.exists() && nameSnap.data().uid !== uid) throw new Error('That username is already taken.');
     if (!nameSnap.exists()) tx.set(nameRef, { uid });
     if (oldUsername && oldUsername !== name) tx.delete(F.doc(db, 'usernames', oldUsername));
-    const payload = { ...data, username: name, usernameLower: name, updatedAt: F.serverTimestamp() };
+    const payload = { ...data, username: name, usernameLower: name, displayNameLower: String(data.displayName || '').trim().toLowerCase().slice(0, 40), updatedAt: F.serverTimestamp() };
     if (!userSnap.exists()) payload.createdAt = F.serverTimestamp();
     tx.set(userRef, payload, { merge: true });
   });
@@ -89,13 +89,15 @@ export async function getList(uid) {
   return snap.docs.map((d) => d.data());
 }
 
+// Firestore rejects `undefined`, so drop those keys.
+const defined = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 export const saveEntry = (uid, entry) =>
-  F.setDoc(F.doc(db, 'users', uid, 'list', String(entry.mediaId)), { ...entry, updatedAt: Date.now() });
+  F.setDoc(F.doc(db, 'users', uid, 'list', String(entry.mediaId)), { ...defined(entry), updatedAt: Date.now() });
 
 export const removeEntry = (uid, mediaId) => F.deleteDoc(F.doc(db, 'users', uid, 'list', String(mediaId)));
 
 export async function logReadingActivity(uid, dateKey, delta) {
-  if (!configured || !uid || !dateKey || !(delta > 0)) return;
+  if (!configured || !uid || !dateKey || !delta) return;
   await F.setDoc(
     F.doc(db, 'users', uid),
     { activity: { [dateKey]: F.increment(delta) } },
@@ -107,4 +109,49 @@ export async function recentUsers(n = 8) {
   if (!configured) return [];
   const snap = await F.getDocs(F.query(F.collection(db, 'users'), F.orderBy('createdAt', 'desc'), F.limit(n)));
   return snap.docs.map((d) => ({ uid: d.id, ...d.data() }));
+}
+
+/** Merge a few fields into the profile document (e.g. the weekly goal). */
+export const updateProfileFields = (uid, fields) => F.setDoc(F.doc(db, 'users', uid), fields, { merge: true });
+
+/** People search: prefix match on username and on display name (both stored lower-case). A leading @ means username only. */
+export async function searchUsers(term, n = 24) {
+  if (!configured) return [];
+  let t = String(term || '').trim().toLowerCase();
+  const usernameOnly = t.startsWith('@');
+  t = t.replace(/^@/, '').slice(0, 40);
+  if (t.length < 2) return [];
+  const by = (field) => F.getDocs(F.query(F.collection(db, 'users'), F.where(field, '>=', t), F.where(field, '<=', t + '\uf8ff'), F.limit(n)));
+  const snaps = await Promise.all([by('usernameLower'), ...(usernameOnly ? [] : [by('displayNameLower').catch(() => ({ docs: [] }))])]);
+  const seen = new Map();
+  for (const snap of snaps) for (const d of snap.docs) if (!seen.has(d.id)) seen.set(d.id, { uid: d.id, ...d.data() });
+  // Exact username first, then usernames that start with the term, then the rest alphabetically.
+  const rank = (u) => (u.usernameLower === t ? 0 : String(u.usernameLower).startsWith(t) ? 1 : 2);
+  return [...seen.values()].filter((u) => u.username).sort((a, b) => rank(a) - rank(b) || String(a.displayName).localeCompare(String(b.displayName))).slice(0, n);
+}
+
+/**
+ * Permanently deletes the signed-in member's data and login.
+ * The profile document goes first: if the database rules refuse that, nothing else has been touched.
+ */
+export async function deleteAccount(uid, username) {
+  const u = auth.currentUser;
+  if (!u || u.uid !== uid) throw new Error('You are not signed in.');
+  const last = Date.parse(u.metadata?.lastSignInTime || '');
+  if (!last || Date.now() - last > 5 * 60e3) throw new Error('For your safety, log out, log back in, and then delete your account right away.');
+  await F.deleteDoc(F.doc(db, 'users', uid));
+  const snap = await F.getDocs(F.collection(db, 'users', uid, 'list'));
+  for (let i = 0; i < snap.docs.length; i += 400) {
+    const b = F.writeBatch(db);
+    snap.docs.slice(i, i + 400).forEach((d) => b.delete(d.ref));
+    await b.commit();
+  }
+  if (username) await F.deleteDoc(F.doc(db, 'usernames', username)).catch(() => {});
+  await A.deleteUser(u);
+}
+
+/** Number of members, for the home page. Returns 0 when it cannot be counted. */
+export async function countUsers() {
+  if (!configured) return 0;
+  try { return (await F.getCountFromServer(F.collection(db, 'users'))).data().count; } catch { return 0; }
 }
